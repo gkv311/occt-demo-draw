@@ -82,7 +82,7 @@ proc checkcolor { coord_x coord_y rd_get gr_get bl_get } {
     set color ""
     catch { [set color "[vreadpixel ${coord_x} ${coord_y} rgb]"] }
     if {"$color" == ""} {
-      puts "Error : Pixel coordinates (${position_x}; ${position_y}) are out of view"
+      puts "Error : Pixel coordinates (${coord_x}; ${coord_y}) are out of view"
     }
     set rd [lindex $color 0]
     set gr [lindex $color 1]
@@ -146,57 +146,43 @@ proc checkcolor { coord_x coord_y rd_get gr_get bl_get } {
 
 # Procedure to check color in the point near default coordinate
 proc _checkpoint {coord_x coord_y rd_ch gr_ch bl_ch} {
-    set x_start [expr ${coord_x} - 2]
-    set y_start [expr ${coord_y} - 2]
+    # read 6x6 neighborhood around the default coordinate in a single query
+    set aColors ""
+    catch { set aColors [vreadpixel [expr {$coord_x - 2}] [expr {$coord_y - 2}] \
+                                    [expr {$coord_x + 3}] [expr {$coord_y + 3}] rgb] }
     set mistake 0
-    set i 0
-    while { $mistake != 1 && $i <= 5 } {
-      set j 0
-      while { $mistake != 1 && $j <= 5 } {
-          set position_x [expr ${x_start} + $j]
-          set position_y [expr ${y_start} + $i]
-          puts $position_x
-          puts $position_y
+    set nb_iter [expr {[llength $aColors] / 3}]
+    for { set i 0 } { $i < $nb_iter } { incr i } {
+        set rd [lindex $aColors [expr {$i * 3 + 0}]]
+        set gr [lindex $aColors [expr {$i * 3 + 1}]]
+        set bl [lindex $aColors [expr {$i * 3 + 2}]]
+        set rd_int [expr int($rd * 1.e+05)]
+        set gr_int [expr int($gr * 1.e+05)]
+        set bl_int [expr int($bl * 1.e+05)]
 
-          set color ""
-          catch { [set color "[vreadpixel ${position_x} ${position_y} rgb]"] }
-          if {"$color" == ""} {
-            puts "Warning : Pixel coordinates (${position_x}; ${position_y}) are out of view"
-            incr j
-            continue
-          }
-          set rd [lindex $color 0]
-          set gr [lindex $color 1]
-          set bl [lindex $color 2]
-          set rd_int [expr int($rd * 1.e+05)]
-          set gr_int [expr int($gr * 1.e+05)]
-          set bl_int [expr int($bl * 1.e+05)]
+        if { $rd_ch != 0 } {
+          set tol_rd [expr abs($rd_ch - $rd_int)/$rd_ch]
+        } else {
+          set tol_rd $rd_int
+        }
+        if { $gr_ch != 0 } {
+          set tol_gr [expr abs($gr_ch - $gr_int)/$gr_ch]
+        } else {
+          set tol_gr $gr_int
+        }
+        if { $bl_ch != 0 } {
+          set tol_bl [expr abs($bl_ch - $bl_int)/$bl_ch]
+        } else {
+          set tol_bl $bl_int
+        }
 
-          if { $rd_ch != 0 } {
-            set tol_rd [expr abs($rd_ch - $rd_int)/$rd_ch]
-          } else {
-            set tol_rd $rd_int
-          }
-          if { $gr_ch != 0 } {
-            set tol_gr [expr abs($gr_ch - $gr_int)/$gr_ch]
-          } else {
-            set tol_gr $gr_int
-          }
-          if { $bl_ch != 0 } {
-            set tol_bl [expr abs($bl_ch - $bl_int)/$bl_ch]
-          } else {
-            set tol_bl $bl_int
-          }
-
-          if { $tol_rd > 0.2 || $tol_gr > 0.2 || $tol_bl > 0.2 } {
-            puts "Warning : Point with true color was not found near default coordinates"
-            set mistake 0
-          } else {
-            set mistake 1
-          }
-          incr j
-      }
-      incr i
+        if { $tol_rd <= 0.2 && $tol_gr <= 0.2 && $tol_bl <= 0.2 } {
+          set mistake 1
+          break
+        }
+    }
+    if { $mistake != 1 } {
+        puts "Warning : Point with true color was not found near default coordinates"
     }
     return $mistake
 }
@@ -562,7 +548,7 @@ help checkprops {
     -deps DEPSILON: the epsilon defines relative precision to compare corresponding values
     -equal SHAPE: compare area\volume\length of input shapes. Puts error if its are not equal
     -notequal SHAPE: compare area\volume\length of input shapes. Puts error if its are equal
-    -skip: count shared shapes only once, skipping repeatitions
+    -skip: count shared shapes only once, skipping repetitions
   Options -l, -s and -v are independent and can be used in any order. Tolerance epsilon is the same for all options.
 }
 
@@ -914,7 +900,7 @@ proc checkview {args} {
     set isBAD 1
   }
   if { ${3dviewer} } {
-    vinit
+    vinit View1
     vclear
   } elseif { ([string is boolean ${2dviewer}] && ${2dviewer}) || ${2dviewer} == "smallview"} {
     smallview
@@ -1242,6 +1228,295 @@ proc checkMultilineStrings {tS1 tS2} {
     puts "Error. Line counts are different: $aC1 != $aC2."
   }
 }
+
+# Creates a Tcl array where the key is a combination of mass property and centroid
+# and the value is a list of subshape numbers from the shape that have such props key.
+# The floating numbers are compared with precision given by theNDigit precision.
+proc _mapSubshapeProps {theMap theShape theFindType thePropsCmd theNDigit} {
+  upvar $theShape sh $theMap aMap
+  array unset aMap
+  array set   aMap {}
+
+  set aDLogBak  [dlog  status]
+  set aDEchoBak [decho status]
+  decho off
+  dlog  off
+  set wasAutoDisp [expr [autodisplay]==0]
+  autodisplay 0
+
+  set n [llength [explode sh $theFindType]]
+  for {set i 1} {$i <= $n} {incr i} {
+    set aMass 0
+    if {[string tolower $theFindType] == "v"} {
+      mkpoint p sh_$i
+      coord p gx gy gz
+    } else {
+      set aMass [$thePropsCmd sh_$i 1e-6 gx gy gz -onlymass -full]
+    }
+
+    set aKey [format "%.${theNDigit}g %.${theNDigit}g %.${theNDigit}g %.${theNDigit}g" [dval gx] [dval gy] [dval gz] $aMass]
+    if ![info exists aMap($aKey)] {
+      set aMap($aKey) $i
+    } else {
+      lappend aMap($aKey) $i
+    }
+  }
+
+  autodisplay $wasAutoDisp
+  decho $aDEchoBak
+  dlog  $aDLogBak
+}
+
+# Creates a Tcl array where the key is a bounding box
+# and the value is a list of subshape numbers from the shape that have such props key.
+# The floating numbers are compared with precision given by theNDigit precision.
+proc _mapSubshapeBox {theMap theShape theFindType theNDigit} {
+  upvar $theShape sh $theMap aMap
+  array unset aMap
+  array set   aMap {}
+
+  set aDLogBak  [dlog  status]
+  set aDEchoBak [decho status]
+  decho off
+  dlog  off
+  set wasAutoDisp [expr [autodisplay]==0]
+  autodisplay 0
+
+  set n [llength [explode sh $theFindType]]
+  for {set i 1} {$i <= $n} {incr i} {
+    set aBnd [bounding sh_$i -noDraw -noTriangulation -optimal]
+    set aKey [format "%.${theNDigit}g %.${theNDigit}g %.${theNDigit}g %.${theNDigit}g %.${theNDigit}g %.${theNDigit}g" \
+                     [lindex $aBnd 0] [lindex $aBnd 1] [lindex $aBnd 2] [lindex $aBnd 3] [lindex $aBnd 4] [lindex $aBnd 5]]
+    if ![info exists aMap($aKey)] {
+      set aMap($aKey) $i
+    } else {
+      lappend aMap($aKey) $i
+    }
+  }
+
+  autodisplay $wasAutoDisp
+  decho $aDEchoBak
+  dlog  $aDLogBak
+}
+
+proc _compareIntOrList {theA theB} {
+  set i1 [lindex $theA 0]
+  set i2 [lindex $theB 0]
+  return [expr {$i1 < $i2} ? -1 : {$i1 > $i2} ? 1 : 0]
+}
+
+# Compares two maps computed by _mapSubshapeProps and returns the list of subshape numbers
+# of the first map which keys are absent in the second map.
+proc _compareSubshapeMaps {theMap1 theMap2} {
+  upvar $theMap1 aMap1 $theMap2 aMap2
+  set aRes {}
+  foreach aKeyIter [array names aMap1] {
+    if ![info exists aMap2($aKeyIter)] {
+      lappend aRes $aMap1($aKeyIter)
+    }
+  }
+  return [lsort -command _compareIntOrList $aRes]
+}
+
+# Compares two maps computed by _mapSubshapeProps and returns the list of pairs of numbers of matched subshapes.
+proc _sameSubshapeMaps {theMap1 theMap2} {
+  upvar $theMap1 aMap1 $theMap2 aMap2
+  set aRes {}
+  foreach aKeyIter [array names aMap1] {
+    if [info exists aMap2($aKeyIter)] {
+      lappend aRes [list $aMap1($aKeyIter) $aMap2($aKeyIter)]
+    }
+  }
+  return [lsort -command _compareIntOrList $aRes]
+}
+
+proc _propsdiff {theRes1 theRes2 theShape1 theShape2 theFindType thePropsCmd theNDigit} {
+  upvar $theShape1 sh1 $theShape2 sh2
+  upvar $theRes1   r1  $theRes2   r2
+  if {$thePropsCmd == "bounding"} {
+    _mapSubshapeBox   aMap1 sh1 $theFindType $theNDigit
+    _mapSubshapeBox   aMap2 sh2 $theFindType $theNDigit
+  } else {
+    _mapSubshapeProps aMap1 sh1 $theFindType $thePropsCmd $theNDigit
+    _mapSubshapeProps aMap2 sh2 $theFindType $thePropsCmd $theNDigit
+  }
+
+  set wasAutoDisp [expr [autodisplay]==0]
+  autodisplay 0
+  explode sh1 $theFindType
+  shape r1 C
+  set   r1len 0
+  foreach i [_compareSubshapeMaps aMap1 aMap2] {
+    if {[llength $i] == 1} {
+      add sh1_${i} r1
+      incr r1len
+    } else {
+      shape rr1 C
+      foreach ii $i {
+        add sh1_${ii} rr1
+        incr r1len
+      }
+      add rr1 r1
+    }
+  }
+
+  explode sh2 $theFindType
+  shape r2 C
+  set   r2len 0
+  foreach i [_compareSubshapeMaps aMap2 aMap1] {
+    if {[llength $i] == 1} {
+      add sh2_${i} r2
+      incr r2len
+    } else {
+      shape rr2 C
+      foreach ii $i {
+        add sh2_${ii} rr2
+        incr r2len
+      }
+      add rr2 r2
+    }
+  }
+
+  autodisplay $wasAutoDisp
+  display r1 r2
+  return "Number of different subshapes: $r1len $r2len"
+}
+
+help lpropsdiff {
+  Compares two shapes and for each of them create a compound of subshapes
+  of the given findType absent in another shape.
+  Subshape is considered absent if another shape does not have a subshape
+  of this type having the same key string composed of its wire length and centroid.
+  The floating numbers are compared with precision given by ndigit precision.
+
+  Use: lpropsdiff res1 res2 shape1 shape2 [findType={So|Sh|F|W|E}]=E [ndigit]=7
+}
+proc lpropsdiff {res1 res2 shape1 shape2 {findType E} {ndigit 7}} {
+  upvar $shape1 sh1 $shape2 sh2
+  upvar $res1   r1  $res2   r2
+  _propsdiff r1 r2 sh1 sh2 $findType lprops $ndigit
+}
+
+help spropsdiff {
+  Compares two shapes and for each of them create a compound of subshape
+  of the given findType absent in another shape.
+  Subshape is considered absent if another shape does not have a subshape
+  of this type having the same key string composed of its surface area and centroid.
+  The floating numbers are compared with precision given by ndigit precision.
+
+  Use: spropsdiff res1 res2 shape1 shape2 [findType={So|Sh|F}]=F [ndigit]=7
+}
+proc spropsdiff {res1 res2 shape1 shape2 {findType F} {ndigit 7}} {
+  upvar $shape1 sh1 $shape2 sh2
+  upvar $res1   r1  $res2   r2
+  _propsdiff r1 r2 sh1 sh2 $findType sprops $ndigit
+}
+
+help vpropsdiff {
+  Compares two shapes and for each of them create a compound of subshapes
+  of the given findType absent in another shape.
+  Subshape is considered absent if another shape does not have a subshape
+  of this type having the same key string composed of its volume and centroid.
+  The floating numbers are compared with precision given by ndigit precision.
+
+  Use: vpropsdiff res1 res2 shape1 shape2 [findType={So|Sh}]=So [ndigit]=7
+}
+proc vpropsdiff {res1 res2 shape1 shape2 {findType So} {ndigit 7}} {
+    upvar $shape1 sh1 $shape2 sh2
+    upvar $res1   r1  $res2   r2
+    _propsdiff r1 r2 sh1 sh2 $findType vprops $ndigit
+}
+
+help bnddiff {
+  Compares two shapes and for each of them create a compound of subshapes
+  of the given findType absent in another shape.
+  Subshape is considered absent if another shape does not have a subshape
+  of this type having the same bounding box.
+  The floating numbers are compared with precision given by ndigit precision.
+
+  Use: bnddiff res1 res2 shape1 shape2 [findType={So|Sh|F|W|E|V}]=F [ndigit]=7
+}
+proc bnddiff {res1 res2 shape1 shape2 {findType F} {ndigit 7}} {
+  upvar $shape1 sh1 $shape2 sh2
+  upvar $res1   r1  $res2   r2
+  _propsdiff r1 r2 sh1 sh2 $findType bounding $ndigit
+}
+
+help toldiff {
+  Compares tolerances of each pair of matched subshapes of the given findType.
+  Two subshapes are considered matched if they have the same key string composed
+  of mass property and centroid.
+  The floating numbers are compared with precision given by ndigit precision.
+  The different by tolerance pairs of subshapes are put into the result compound.
+
+  Use: toldiff res shape1 shape2 [findType={So|Sh|F|W|E|V}]=F [ndigit]=7
+}
+proc toldiff {res shape1 shape2 {findType F} {ndigit 7}} {
+  upvar $shape1 sh1 $shape2 sh2
+  upvar $res r
+
+  set propsCmd ""
+  switch [string tolower $findType] \
+    so      {set propsCmd "vprops"} \
+    sh      {set propsCmd "sprops"} \
+    f       {set propsCmd "sprops"} \
+    w       {set propsCmd "lprops"} \
+    e       {set propsCmd "lprops"} \
+    default {set propsCmd ""}
+
+  _mapSubshapeProps map1 sh1 $findType $propsCmd $ndigit
+  _mapSubshapeProps map2 sh2 $findType $propsCmd $ndigit
+
+  set aDLogBak  [dlog  status]
+  set aDEchoBak [decho status]
+  decho off
+  dlog  off
+  set wasAutoDisp [expr [autodisplay]==0]
+  autodisplay 0
+
+  explode sh1 $findType
+  explode sh2 $findType
+  shape r C
+  set pairnum 0
+  foreach pair [_sameSubshapeMaps map1 map2] {
+    set num1 [lindex $pair 0]
+    set num2 [lindex $pair 1]
+    if {[llength $num1] == 1} {
+      copy sh1_$num1 ss1
+    } else {
+      shape ss1 C
+      foreach nn $num1 {
+        add sh1_$nn ss1
+      }
+    }
+    if {[llength $num2] == 1} {
+      copy sh2_$num2 ss2
+    } else {
+      shape ss2 C
+      foreach nn $num2 {
+        add sh2_$nn ss2
+      }
+    }
+    regexp {Tolerance MAX=([0-9e.+-]+)} [tolerance ss1] str tol1
+    regexp {Tolerance MAX=([0-9e.+-]+)} [tolerance ss2] str tol2
+    set tol1 [format "%.${ndigit}g" $tol1]
+    set tol2 [format "%.${ndigit}g" $tol2]
+    if {$tol1 != $tol2} {
+      shape shpair C
+      add ss1 shpair
+      add ss2 shpair
+      add shpair r
+      incr pairnum
+    }
+  }
+
+  autodisplay $wasAutoDisp
+  decho $aDEchoBak
+  dlog  $aDLogBak
+
+  display r
+  return "Number of pairs of subshapes with different tolerance: $pairnum"
+}
 # Copyright (c) 1999-2014 OPEN CASCADE SAS
 #
 # This file is part of Open CASCADE Technology software library.
@@ -1281,7 +1556,7 @@ if { [info exists env(DRAWHOME) ] } {
 # load standard DRAW scripts
 if { [file isdirectory $dir] } { 
   foreach script {StandardCommands.tcl Geometry.tcl StandardViews.tcl
-                  TestCommands.tcl CheckCommands.tcl Vector.tcl} {
+                  TestCommands.tcl CheckCommands.tcl Vector.tcl JsonCommands.tcl} {
     if [file exist [file join $dir $script]] {
       source [file join $dir $script]
     } else {
@@ -1365,7 +1640,7 @@ if { $tcl_platform(platform) == "windows" && ! [catch {dgetenv PATH}] } {
 }
 
 # arm signal handler with default FPE setting
-dsetsignal
+dsetsignal extra
 
 # silent return from the script
 return
@@ -1423,7 +1698,6 @@ XDEDRAW            : TKXDEDRAW
 TOBJ               : TKTObjDRAW
 DFBROWSER          : TKDFBrowser
 QAcommands         : TKQADraw
-VIS                : TKIVtkDraw
 INSPECTOR          : TKToolsDraw
 # Copyright (c) 1999-2014 OPEN CASCADE SAS
 #
@@ -1474,6 +1748,28 @@ proc fillloadmenu {} {
   close $chan
 }
 
+# scale pixel dimensions by  the factor relative to 96-DPI display
+# (fonts and point-based dimensions are scaled by Tk automatically)
+proc uiScale {thePixels} {
+  return [expr {int($thePixels * max(1.0, [tk scaling] * 0.75))}]
+}
+# return scrollbar width
+proc uiScrollSize {} {
+  return [uiScale 17]
+}
+
+# adjust ttk::style to fit text with custom DPI settings on Linux
+proc adjustTreeRowDpi {} {
+  set aFont      [ttk::style lookup Treeview -font]
+  set aHeightBak [ttk::style lookup Treeview -rowheight]
+  if {"$aFont"      == ""} { set aFont "TkDefaultFont" }
+  if {"$aHeightBak" == ""} { set aHeightBak 20 }
+  set aRowHeight [expr {[font metrics $aFont -linespace] + 4}]
+  if {$aRowHeight <= $aHeightBak} { return }
+  ttk::style configure Treeview -rowheight $aRowHeight
+}
+adjustTreeRowDpi
+
 wm geometry . +10+10
 bind . <F1> {vcommands}
 
@@ -1497,6 +1793,8 @@ proc addmenuitem {menu options} {
     } else {set m $theMenus($menu)}
 
     eval $m add $options
+    # suppress printing id of a new entry created by 'menu add' (since Tcl9)
+    return ""
 }
 
 proc addmenu {menu submenu {command ""}} {
@@ -1701,17 +1999,17 @@ proc vsamples {} {
   toplevel .samples
   wm title .samples "Samples"
   wm geometry .samples +0+0
-  wm minsize .samples 800 600
+  wm minsize .samples [uiScale 800] [uiScale 600]
   frame .samples.right
   frame .samples.left
   frame .samples.right.textframe
   frame .samples.right.botframe
   ttk::treeview .samples.left.tree -selectmode browse -yscrollcommand {.samples.left.treescroll set}
   pack .samples.left.tree -fill both -expand 1 -side left
-  .samples.left.tree column #0 -minwidth 200
+  .samples.left.tree column #0 -minwidth [uiScale 200]
   .samples.left.tree heading #0 -text "Samples"
-  pack .samples.right -side right -fill both -expand 1 -padx 10 -pady 10
-  pack .samples.left -side left -padx 10 -pady 10 -fill both
+  pack .samples.right -side right -fill both -expand 1 -padx [uiScale 10] -pady [uiScale 10]
+  pack .samples.left  -side left  -fill both           -padx [uiScale 10] -pady [uiScale 10]
   pack .samples.right.textframe -side top -fill both -expand 1
   pack .samples.right.botframe -side bottom -fill both -expand 1
   text .samples.right.textframe.text -yscrollcommand {.samples.right.textframe.scroll set} -xscrollcommand {.samples.right.botframe.scrollx set} -wrap none -width 40 -height 32
@@ -1732,22 +2030,23 @@ proc vsamples {} {
       incr i
     }
   }
-  scrollbar .samples.right.textframe.scroll -command {.samples.right.textframe.text yview}
-  scrollbar .samples.left.treescroll -command {.samples.left.tree yview}
-  scrollbar .samples.right.botframe.scrollx -command {.samples.right.textframe.text xview} -orient horizontal
+  scrollbar .samples.right.textframe.scroll -command {.samples.right.textframe.text yview} -width [uiScrollSize]
+  scrollbar .samples.left.treescroll        -command {.samples.left.tree            yview} -width [uiScrollSize]
+  scrollbar .samples.right.botframe.scrollx -command {.samples.right.textframe.text xview} -width [uiScrollSize] -orient horizontal
   pack .samples.right.textframe.scroll -side right -fill y
   pack .samples.right.botframe.scrollx -side top -fill x
   pack .samples.left.treescroll -side right -fill y
   button .samples.right.botframe.button -text "Run sample" -state disabled
-  pack .samples.right.botframe.button -fill none -pady 10
+  pack .samples.right.botframe.button -fill none -pady [uiScale 10]
 }
 
 #Fills the textbox in "Samples" window
 proc fillsampletext {fname} {
-  .samples.right.botframe.button configure -state normal -command "lower .samples;catch {vclose ALL};catch {vremove -all}; catch {vclear}; source {$fname}"
+  .samples.right.botframe.button configure -state normal -command "lower .samples;catch {vclose ALL};catch {vremove -all}; catch {vclear}; source -encoding utf-8 {$fname}"
   .samples.right.textframe.text configure -state normal
   .samples.right.textframe.text delete 0.0 end
   set chan [open "$fname"]
+  fconfigure $chan -encoding utf-8
     while {[gets $chan line] >= 0} {
     .samples.right.textframe.text insert end "$line\n"
     }
@@ -1762,24 +2061,24 @@ proc vcommands {} {
   set Entry_Cache ""
   toplevel .commands
   focus .commands
-  wm minsize .commands 800 600
+  wm minsize .commands [uiScale 800] [uiScale 600]
   wm title .commands "Commands help"
   wm geometry .commands +0+0
   frame .commands.t
   frame .commands.left
   ttk::treeview .commands.left.tree -selectmode browse -yscrollcommand {.commands.left.treescroll set}
-  .commands.left.tree column #0 -width 300
+  .commands.left.tree column #0 -width [uiScale 300]
   .commands.left.tree heading #0 -text "Help treeview"
   pack .commands.left.tree -expand 1 -fill both -side left
-  pack .commands.t -side right -fill both -expand 1 -padx 10 -pady 10
-  pack .commands.left -side left -fill both -padx 10 -pady 10
-  pack [frame .commands.t.top] -side top -fill x -padx 10 -pady 10
+  pack .commands.t    -side right -fill both -expand 1 -padx [uiScale 10] -pady [uiScale 10]
+  pack .commands.left -side left  -fill both           -padx [uiScale 10] -pady [uiScale 10]
+  pack [frame .commands.t.top] -side top -fill x       -padx [uiScale 10] -pady [uiScale 10]
   text .commands.t.text -yscrollcommand {.commands.t.scroll set} -width 40
   .commands.t.text delete 0.0 end
   pack .commands.t.text -fill both -side left -expand 1
   .commands.t.text configure -state disabled
   pack [entry .commands.t.top.e  -width 20] -side left
-  pack [button .commands.t.top.findcom -text "Find command" -command vhelpsearch] -side left -padx 10
+  pack [button .commands.t.top.findcom -text "Find command" -command vhelpsearch] -side left -padx [uiScale 10]
   pack [button .commands.t.top.textfind -text "Find in text" -command "vhelptextsearch; incr Find_Button_Click_Count"] -side left
   set i 1
   set j 100
@@ -1795,8 +2094,8 @@ proc vcommands {} {
     }
    incr i
   }
-  scrollbar .commands.t.scroll -command {.commands.t.text yview}
-  scrollbar .commands.left.treescroll -command {.commands.left.tree yview}
+  scrollbar .commands.t.scroll        -command {.commands.t.text yview}    -width [uiScrollSize]
+  scrollbar .commands.left.treescroll -command {.commands.left.tree yview} -width [uiScrollSize]
   pack .commands.t.scroll -side right -fill y
   pack .commands.left.treescroll -side right -fill y -expand 1
   #hotkeys
@@ -2210,6 +2509,938 @@ set env(STATION)     [ wokstation ]
 # dans les procedures de test externes a WOK
 #set env(WBCONTAINER) /adv_20/BAG
 #set env(WBROOT)     "/adv_21/MDL/k1deb/ref"
+#!/usr/bin/env wish
+#
+# This file is in the Public Domain and thus can freely be used for any purpose.
+# The author disclaims any rights and liabilities.
+#
+# The JSON viewer written in Tcl/Tk.
+
+namespace eval JsonCommands {
+  variable myWinIds 0
+  variable myIsTkLoaded 0
+  # per-treeview dict: item id -> tagged value {type payload}
+  variable myItems [dict create]
+  # keys with duplicated names
+  variable myDuplicates {}
+}
+
+# Simple JSON parser, every value is returned as a tagged pair {type payload}
+# so that containers can be told apart from strings during traversal:
+# - object  -> payload is a dict (insertion-ordered)
+# - array   -> payload is a list
+# - string / number / literal -> payload is the plain text
+
+proc JsonCommands::skipWhitespace {theStr theIdxVar} {
+  upvar 1 $theIdxVar aIdx
+  set aLen [string length $theStr]
+  while {$aIdx < $aLen} {
+    switch -- [string index $theStr $aIdx] {
+      " " - "\t" - "\n" - "\r" { incr aIdx }
+      default { break }
+    }
+  }
+}
+
+proc JsonCommands::formatError {theMsg theStr theIdx} {
+  set aFrom [expr {$theIdx > 20 ? $theIdx - 20 : 0}]
+  set aNear [string range $theStr $aFrom [expr {$theIdx + 20}]]
+  return -code error [format {%s at offset %i (near "%s")} $theMsg $theIdx $aNear]
+}
+
+proc JsonCommands::parseJson {theStr theIdxVar} {
+  upvar 1 $theIdxVar aIdx
+  JsonCommands::skipWhitespace $theStr aIdx
+  set aLen [string length $theStr]
+  if {$aIdx >= $aLen} {
+    return -code error [JsonCommands::formatError "unexpected end of input" $theStr $aIdx]
+  }
+  set aChar [string index $theStr $aIdx]
+  if {$aChar eq "\{"} { return [JsonCommands::parseObject $theStr aIdx] }
+  if {$aChar eq "\["} { return [JsonCommands::parseArray $theStr aIdx] }
+  if {$aChar eq "\""} { return [list string [JsonCommands::parseString $theStr aIdx]] }
+  if {$aChar eq "-" || [string is digit $aChar]} { return [list number [JsonCommands::parseNumber $theStr aIdx]] }
+  return [list literal [JsonCommands::parseLiteral $theStr aIdx]]
+}
+
+proc JsonCommands::parseObject {theStr theIdxVar} {
+  upvar 1 $theIdxVar aIdx
+  incr aIdx
+  set aDict [dict create]
+  set aLen [string length $theStr]
+  JsonCommands::skipWhitespace $theStr aIdx
+  if {$aIdx < $aLen && [string index $theStr $aIdx] eq "\}"} {
+    incr aIdx
+    return [list object $aDict]
+  }
+  while {1} {
+    JsonCommands::skipWhitespace $theStr aIdx
+    if {$aIdx >= $aLen || [string index $theStr $aIdx] ne "\""} {
+      return -code error [JsonCommands::formatError "expected object key" $theStr $aIdx]
+    }
+    set aKey [JsonCommands::parseString $theStr aIdx]
+    JsonCommands::skipWhitespace $theStr aIdx
+    if {$aIdx >= $aLen || [string index $theStr $aIdx] ne ":"} {
+      return -code error [JsonCommands::formatError "expected ':' after object key" $theStr $aIdx]
+    }
+    incr aIdx
+    set aValue [JsonCommands::parseJson $theStr aIdx]
+    if {[dict exists $aDict $aKey]} {
+      # duplicate key: keep every occurrence as a "multi" payload
+      set aReps [JsonCommands::repsOf [dict get $aDict $aKey]]
+      lappend aReps $aValue
+      dict set aDict $aKey [list multi $aReps]
+      variable myDuplicates
+      lappend myDuplicates $aKey
+    } else {
+      dict set aDict $aKey $aValue
+    }
+    JsonCommands::skipWhitespace $theStr aIdx
+    if {$aIdx >= $aLen} {
+      return -code error [JsonCommands::formatError "unexpected end of object" $theStr $aIdx]
+    }
+    set aChar [string index $theStr $aIdx]
+    if {$aChar eq ","} { incr aIdx ; continue }
+    if {$aChar eq "\}"} { incr aIdx ; return [list object $aDict] }
+    return -code error [JsonCommands::formatError "expected ',' or '\}' in object" $theStr $aIdx]
+  }
+}
+
+proc JsonCommands::parseArray {theStr theIdxVar} {
+  upvar 1 $theIdxVar aIdx
+  incr aIdx
+  set aList {}
+  set aLen [string length $theStr]
+  JsonCommands::skipWhitespace $theStr aIdx
+  if {$aIdx < $aLen && [string index $theStr $aIdx] eq "\]"} {
+    incr aIdx
+    return [list array $aList]
+  }
+  while {1} {
+    lappend aList [JsonCommands::parseJson $theStr aIdx]
+    JsonCommands::skipWhitespace $theStr aIdx
+    if {$aIdx >= $aLen} {
+      return -code error [JsonCommands::formatError "unexpected end of array" $theStr $aIdx]
+    }
+    set aChar [string index $theStr $aIdx]
+    if {$aChar eq ","} { incr aIdx ; continue }
+    if {$aChar eq "\]"} { incr aIdx ; return [list array $aList] }
+    return -code error [JsonCommands::formatError "expected ',' or ']' in array" $theStr $aIdx]
+  }
+}
+
+proc JsonCommands::parseString {theStr theIdxVar} {
+  upvar 1 $theIdxVar aIdx
+  incr aIdx
+  set aRes ""
+  set aLen [string length $theStr]
+  while {1} {
+    if {$aIdx >= $aLen} {
+      return -code error [JsonCommands::formatError "unterminated string" $theStr $aIdx]
+    }
+    set aChar [string index $theStr $aIdx]
+    if {$aChar eq "\""} { incr aIdx ; return $aRes }
+    if {$aChar ne "\\"} {
+      append aRes $aChar
+      incr aIdx
+      continue
+    }
+    incr aIdx
+    if {$aIdx >= $aLen} {
+      return -code error [JsonCommands::formatError "unterminated escape sequence" $theStr $aIdx]
+    }
+    set anEsc [string index $theStr $aIdx]
+    if       {$anEsc eq "\""} { append aRes "\""  ; incr aIdx
+    } elseif {$anEsc eq "\\"} { append aRes "\\"  ; incr aIdx
+    } elseif {$anEsc eq "/"}  { append aRes "/"   ; incr aIdx
+    } elseif {$anEsc eq "b"}  { append aRes "\b"  ; incr aIdx
+    } elseif {$anEsc eq "f"}  { append aRes "\f"  ; incr aIdx
+    } elseif {$anEsc eq "n"}  { append aRes "\n"  ; incr aIdx
+    } elseif {$anEsc eq "r"}  { append aRes "\r"  ; incr aIdx
+    } elseif {$anEsc eq "t"}  { append aRes "\t"  ; incr aIdx
+    } elseif {$anEsc eq "u"}  {
+      set aHex [string range $theStr [expr {$aIdx + 1}] [expr {$aIdx + 4}]]
+      if {[string length $aHex] < 4 || ![string is xdigit $aHex]} {
+        return -code error [JsonCommands::formatError "invalid \\u escape" $theStr $aIdx]
+      }
+      incr aIdx 5
+      set aCode [scan $aHex %x]
+      if {$aCode >= 0xD800 && $aCode <= 0xDBFF} {
+        set aNext2 [string range $theStr $aIdx [expr {$aIdx + 1}]]
+        if {$aNext2 eq "\\u"} {
+          set aHex2 [string range $theStr [expr {$aIdx + 2}] [expr {$aIdx + 5}]]
+          if {[string length $aHex2] == 4 && [string is xdigit $aHex2]} {
+            set aCode2 [scan $aHex2 %x]
+            if {$aCode2 >= 0xDC00 && $aCode2 <= 0xDFFF} {
+              set aCode [expr {0x10000 + (($aCode - 0xD800) << 10) + ($aCode2 - 0xDC00)}]
+              incr aIdx 6
+            }
+          }
+        }
+      }
+      if {$aCode > 0xFFFF} {
+        # emit as a UTF-16 surrogate pair; Tcl_UniChar is 16-bit
+        set aCode [expr {$aCode - 0x10000}]
+        append aRes [format %c [expr {0xD800 + ($aCode >> 10)}]]
+        append aRes [format %c [expr {0xDC00 + ($aCode & 0x3FF)}]]
+      } else {
+        append aRes [format %c $aCode]
+      }
+    } else {
+      return -code error [JsonCommands::formatError "invalid escape sequence" $theStr $aIdx]
+    }
+  }
+}
+
+proc JsonCommands::parseNumber {theStr theIdxVar} {
+  upvar 1 $theIdxVar aIdx
+  set aLen [string length $theStr]
+  set aStart $aIdx
+  if {[string index $theStr $aIdx] eq "-"} { incr aIdx }
+  while {$aIdx < $aLen && [string is digit [string index $theStr $aIdx]]} { incr aIdx }
+  if {$aIdx < $aLen && [string index $theStr $aIdx] eq "."} {
+    incr aIdx
+    while {$aIdx < $aLen && [string is digit [string index $theStr $aIdx]]} { incr aIdx }
+  }
+  if {$aIdx < $aLen && [string index $theStr $aIdx] in {"e" "E"}} {
+    incr aIdx
+    if {$aIdx < $aLen && [string index $theStr $aIdx] in {"+" "-"}} { incr aIdx }
+    while {$aIdx < $aLen && [string is digit [string index $theStr $aIdx]]} { incr aIdx }
+  }
+  set aNum [string range $theStr $aStart [expr {$aIdx - 1}]]
+  if {![string is double -strict $aNum]} {
+    return -code error [JsonCommands::formatError "invalid number" $theStr $aStart]
+  }
+  return $aNum
+}
+
+proc JsonCommands::parseLiteral {theStr theIdxVar} {
+  upvar 1 $theIdxVar aIdx
+  foreach aLit {true false null} {
+    if {[string range $theStr $aIdx [expr {$aIdx + [string length $aLit] - 1}]] eq $aLit} {
+      incr aIdx [string length $aLit]
+      return $aLit
+    }
+  }
+  return -code error [JsonCommands::formatError "invalid literal" $theStr $aIdx]
+}
+
+# Parse JSON text into the tagged structure.
+proc JsonCommands::parseRoot {theJsonText} {
+  variable myDuplicates
+  set myDuplicates {}
+  set aIdx 0
+  set aTagged [JsonCommands::parseJson $theJsonText aIdx]
+  JsonCommands::skipWhitespace $theJsonText aIdx
+  if {$aIdx < [string length $theJsonText]} {
+    return -code error [JsonCommands::formatError "trailing data after JSON value" $theJsonText $aIdx]
+  }
+  if {[llength $myDuplicates] > 0} {
+    #set aCounts [dict create]
+    #foreach aKey $myDuplicates { dict incr aCounts $aKey }
+    #set aParts {}
+    #dict for {aKey aNb} $aCounts { lappend aParts "$aKey x[expr {$aNb + 1}]" }
+    #puts stderr "Warning: duplicate object keys: [join $aParts ", "]"
+  }
+  return $aTagged
+}
+
+# Object payload values are a single tagged pair, or a "multi" wrapper holding the list of tagged pairs for a duplicated key.
+proc JsonCommands::repsOf {theTagged} {
+  if {[lindex $theTagged 0] eq "multi"} { return [lindex $theTagged 1] }
+  return [list $theTagged]
+}
+
+proc JsonCommands::quoteString {theStr} {
+  set aMap [list "\"" "\\\"" "\\" "\\\\" "\n" "\\n" "\r" "\\r" "\t" "\\t" "\b" "\\b" "\f" "\\f"]
+  return "\"[string map $aMap $theStr]\""
+}
+
+proc JsonCommands::serialize {theTagged} {
+  lassign $theTagged aType aPayload
+  switch -- $aType {
+    object {
+      set aRes "\{"
+      set isFirst 1
+      dict for {aKey aValue} $aPayload {
+        foreach aRep [JsonCommands::repsOf $aValue] {
+          if {!$isFirst} { append aRes "," }
+          append aRes [quoteString $aKey] ":" [serialize $aRep]
+          set isFirst 0
+        }
+      }
+      append aRes "\}"
+      return $aRes
+    }
+    array {
+      set aRes "\["
+      set isFirst 1
+      foreach aValue $aPayload {
+        if {!$isFirst} { append aRes "," }
+        append aRes [serialize $aValue]
+        set isFirst 0
+      }
+      append aRes "\]"
+      return $aRes
+    }
+    string { return [quoteString $aPayload] }
+    default { return $aPayload }
+  }
+}
+
+proc JsonCommands::joinPath {thePrefix theKey} {
+  if {$thePrefix eq ""} { return $theKey }
+  if {[string index $theKey 0] eq "\["} { return "$thePrefix$theKey" }
+  return "$thePrefix.$theKey"
+}
+
+# Map every key path of the document to the list of tagged values at that path.
+proc JsonCommands::collectPaths {theTagged thePrefix theMapVar} {
+  upvar 1 $theMapVar aMap
+  lassign $theTagged aType aPayload
+  switch -- $aType {
+    object {
+      dict for {aKey aValue} $aPayload {
+        set aPath [JsonCommands::joinPath $thePrefix $aKey]
+        foreach aRep [JsonCommands::repsOf $aValue] {
+          lappend aMap($aPath) $aRep
+          collectPaths $aRep $aPath aMap
+        }
+      }
+    }
+    array {
+      set anIdx 0
+      foreach aValue $aPayload {
+        set aPath [JsonCommands::joinPath $thePrefix "\[$anIdx\]"]
+        lappend aMap($aPath) $aValue
+        collectPaths $aValue $aPath aMap
+        incr anIdx
+      }
+    }
+  }
+}
+
+# Element-wise equality of two lists of tagged values.
+proc JsonCommands::areSameListsByValue {theListA theListB} {
+  if {[llength $theListA] != [llength $theListB]} { return 0 }
+  foreach aValueA $theListA aValueB $theListB {
+    if {![areSameValues $aValueA $aValueB]} { return 0 }
+  }
+  return 1
+}
+
+# Structural equality of two tagged values: types and payloads must match, object members are compared as unordered maps.
+proc JsonCommands::areSameValues {theA theB} {
+  if {$theA eq $theB} { return 1 }
+  lassign $theA aTypeA aPayloadA
+  lassign $theB aTypeB aPayloadB
+  if {$aTypeA ne $aTypeB} { return 0 }
+  switch -- $aTypeA {
+    object {
+      if {[dict size $aPayloadA] != [dict size $aPayloadB]} { return 0 }
+      dict for {aKey aValue} $aPayloadA {
+        if {![dict exists $aPayloadB $aKey]} { return 0 }
+        if {![JsonCommands::areSameListsByValue [JsonCommands::repsOf $aValue] [JsonCommands::repsOf [dict get $aPayloadB $aKey]]]} { return 0 }
+      }
+      return 1
+    }
+    array {
+      if {[llength $aPayloadA] != [llength $aPayloadB]} { return 0 }
+      foreach aValueA $aPayloadA aValueB $aPayloadB {
+        if {![areSameValues $aValueA $aValueB]} { return 0 }
+      }
+      return 1
+    }
+  }
+  return [string equal $aPayloadA $aPayloadB]
+}
+
+# Compare two path maps; returns dict path -> match (both documents hold equal values),
+# mod (both hold different values), onlyA / onlyB (no counterpart key in the other document).
+proc JsonCommands::diffMaps {theMapAName theMapBName} {
+  upvar 1 $theMapAName aMapA $theMapBName aMapB
+  set aRes [dict create]
+  foreach aPath [array names aMapA] {
+    if {[info exists aMapB($aPath)]} {
+      dict set aRes $aPath [expr {[JsonCommands::areSameListsByValue $aMapA($aPath) $aMapB($aPath)] ? "match" : "mod"}]
+    } else {
+      dict set aRes $aPath "onlyA"
+    }
+  }
+  foreach aPath [array names aMapB] {
+    if {![info exists aMapA($aPath)]} { dict set aRes $aPath "onlyB" }
+  }
+  return $aRes
+}
+
+# Set color to the tree rows by diff status.
+proc JsonCommands::markDiff {theTree theDiffMap} {
+  foreach anItem [getAllItems $theTree] {
+    set aPath [JsonCommands::pathOf $theTree $anItem]
+    if {$aPath eq "" || ![dict exists $theDiffMap $aPath]} { continue }
+    set aStatus [dict get $theDiffMap $aPath]
+    if {$aStatus eq "match"} { continue }
+    if {$aStatus eq "mod"} {
+      $theTree item $anItem -tags [list {*}[$theTree item $anItem -tags] diffmod]
+    } else {
+      $theTree item $anItem -tags [list {*}[$theTree item $anItem -tags] diffonly]
+    }
+  }
+}
+
+# Recompute the compare-mode diff.
+proc JsonCommands::markCompare {theTree1 theTree2} {
+  variable myItems
+  foreach aTree [list $theTree1 $theTree2] {
+    foreach anItem [getAllItems $aTree] {
+      set aTags {}
+      foreach aTag [$aTree item $anItem -tags] {
+        if {$aTag ni {"diffmod" "diffonly"}} { lappend aTags $aTag }
+      }
+      $aTree item $anItem -tags $aTags
+    }
+  }
+  set aRoot1 [lindex [$theTree1 children {}] 0]
+  set aRoot2 [lindex [$theTree2 children {}] 0]
+  if {[dict exists $myItems $theTree1 $aRoot1] && [dict exists $myItems $theTree2 $aRoot2]} {
+    JsonCommands::collectPaths [dict get $myItems $theTree1 $aRoot1] "" aMapA
+    JsonCommands::collectPaths [dict get $myItems $theTree2 $aRoot2] "" aMapB
+    set aDiff [JsonCommands::diffMaps aMapA aMapB]
+    foreach aTree [list $theTree1 $theTree2] { JsonCommands::markDiff $aTree $aDiff }
+  }
+}
+
+# Refresh the diff marks of the compare view containing the given tree.
+proc JsonCommands::refreshDiff {theTree} {
+  set aWin [winfo toplevel $theTree]
+  if {[winfo exists $aWin.pw.pane1.body.tree] && [winfo exists $aWin.pw.pane2.body.tree]} {
+    JsonCommands::markCompare $aWin.pw.pane1.body.tree $aWin.pw.pane2.body.tree
+  }
+}
+
+# Inser item into tree widget.
+proc JsonCommands::insertItem {theTree theParent theLabel theTagged theDepth {theTags {}}} {
+  variable myItems
+  lassign $theTagged aType aPayload
+  switch -- $aType {
+    object {
+      set aNbRows 0
+      dict for {aKey aValue} $aPayload { incr aNbRows [llength [JsonCommands::repsOf $aValue]] }
+      set anItem [$theTree insert $theParent end -text $theLabel \
+        -open [expr {$theDepth < 2 ? 1 : 0}] \
+        -values [list "object ($aNbRows)"] \
+        -tags [list container {*}$theTags]]
+      dict for {aKey aValue} $aPayload {
+        set aKeyTags {}
+        if {[llength [JsonCommands::repsOf $aValue]] > 1} { set aKeyTags [list dupe] }
+        foreach aRep [JsonCommands::repsOf $aValue] {
+          JsonCommands::insertItem $theTree $anItem $aKey $aRep [expr {$theDepth + 1}] $aKeyTags
+        }
+      }
+    }
+    array {
+      set anItem [$theTree insert $theParent end -text $theLabel \
+        -open [expr {$theDepth < 2 ? 1 : 0}] \
+        -values [list "array ([llength $aPayload])"] \
+        -tags [list container {*}$theTags]]
+      set anIdx 0
+      foreach aValue $aPayload {
+        JsonCommands::insertItem $theTree $anItem "\[$anIdx\]" $aValue [expr {$theDepth + 1}]
+        incr anIdx
+      }
+    }
+    default {
+      set anItem [$theTree insert $theParent end -text $theLabel -values [list $aPayload] -tags $theTags]
+    }
+  }
+  dict set myItems $theTree $anItem $theTagged
+  return $anItem
+}
+
+proc JsonCommands::getSelectedItem {theTree} {
+  set aSel [$theTree selection]
+  if {[llength $aSel] == 0} { return "" }
+  return [lindex $aSel 0]
+}
+
+proc JsonCommands::copyToClipboard {theText} {
+  clipboard clear
+  clipboard append -format TEXT -- $theText
+}
+
+proc JsonCommands::getTextValue {theTagged} {
+  lassign $theTagged aType aPayload
+  if {$aType in {"string" "number" "literal"}} { return $aPayload }
+  return [serialize $theTagged]
+}
+
+proc JsonCommands::doCopyValue {theTree} {
+  variable myItems
+  set anItem [JsonCommands::getSelectedItem $theTree]
+  if {$anItem eq "" || ![dict exists $myItems $theTree $anItem]} { return }
+  JsonCommands::copyToClipboard [JsonCommands::getTextValue [dict get $myItems $theTree $anItem]]
+}
+
+proc JsonCommands::doCopyKey {theTree} {
+  set anItem [JsonCommands::getSelectedItem $theTree]
+  if {$anItem eq ""} { return }
+  JsonCommands::copyToClipboard [$theTree item $anItem -text]
+}
+
+proc JsonCommands::pathOf {theTree theItem} {
+  set aParts {}
+  while {$theItem ne ""} {
+    lappend aParts [$theTree item $theItem -text]
+    set theItem [$theTree parent $theItem]
+  }
+  # drop the synthetic viewer root node (the topmost part); a real key
+  # named "root" at a nested level is kept
+  set aParts [lrange [lreverse $aParts] 1 end]
+  set aPath ""
+  foreach aPart $aParts {
+    if {[string index $aPart 0] eq "\["} {
+      append aPath $aPart
+    } else {
+      if {$aPath ne ""} { append aPath "." }
+      append aPath $aPart
+    }
+  }
+  return $aPath
+}
+
+proc JsonCommands::doCopyPath {theTree} {
+  set anItem [JsonCommands::getSelectedItem $theTree]
+  if {$anItem eq ""} { return }
+  JsonCommands::copyToClipboard [JsonCommands::pathOf $theTree $anItem]
+}
+
+proc JsonCommands::doCopyJson {theTree} {
+  variable myItems
+  set anItem [JsonCommands::getSelectedItem $theTree]
+  if {$anItem eq ""} {
+    # nothing selected - fall back to the whole document (root node)
+    set aKids [$theTree children {}]
+    if {[llength $aKids] == 0} { return }
+    set anItem [lindex $aKids 0]
+  }
+  if {![dict exists $myItems $theTree $anItem]} { return }
+  JsonCommands::copyToClipboard [serialize [dict get $myItems $theTree $anItem]]
+}
+
+proc JsonCommands::doPasteJson {theTree} {
+  variable myItems
+  if {[catch {clipboard get} aText]} {
+    tk_messageBox -icon warning -type ok -parent [winfo toplevel $theTree] \
+      -message "Clipboard does not contain text"
+    return
+  }
+  if {[catch {JsonCommands::parseRoot $aText} aTagged anOpts]} {
+    set aMsg [lindex [split [dict get $anOpts -errorinfo] "\n"] 0]
+    tk_messageBox -icon error -type ok -parent [winfo toplevel $theTree] \
+      -message "Failed to parse clipboard JSON:\n$aMsg"
+    return
+  }
+  $theTree delete [$theTree children {}]
+  dict unset myItems $theTree
+  JsonCommands::insertItem $theTree "" "root" $aTagged 0
+  JsonCommands::refreshDiff $theTree
+}
+
+proc JsonCommands::getAllItems {theTree {theParent ""}} {
+  set aResult {}
+  foreach anItem [$theTree children $theParent] {
+    lappend aResult $anItem {*}[getAllItems $theTree $anItem]
+  }
+  return $aResult
+}
+
+proc JsonCommands::doExpandAll {theTree {theOpen 1}} {
+  foreach anItem [getAllItems $theTree] {
+    $theTree item $anItem -open $theOpen
+  }
+}
+
+# Re-interpret edited text as a JSON scalar, like the Paste button input.
+proc JsonCommands::scalarTagged {theText} {
+  if {$theText in {"true" "false" "null"}} { return [list literal $theText] }
+  if {[string is double -strict $theText]} { return [list number $theText] }
+  return [list string $theText]
+}
+
+proc JsonCommands::doEditLeaf {theTree {theItem ""}} {
+  variable myItems
+  if {$theItem eq ""} { set theItem [JsonCommands::getSelectedItem $theTree] }
+  if {$theItem eq "" || ![dict exists $myItems $theTree $theItem]} { return }
+  lassign [dict get $myItems $theTree $theItem] aType aPayload
+  if {$aType in {"object" "array"}} { return }
+  $theTree see $theItem
+  update ; # realize the window so that bbox() returns coordinates
+  set aBbox [$theTree bbox $theItem value]
+  if {[llength $aBbox] != 4} { return }
+  if {[winfo exists $theTree.edit]} { destroy $theTree.edit }
+  ttk::entry $theTree.edit
+  place $theTree.edit -in $theTree -x [lindex $aBbox 0] -y [lindex $aBbox 1] \
+                      -width [lindex $aBbox 2] -height [lindex $aBbox 3]
+  $theTree.edit insert 0 $aPayload
+  $theTree.edit selection range 0 end
+  focus -force $theTree.edit
+  bind $theTree.edit <Return>   [list JsonCommands::commitLeaf $theTree $theItem $theTree.edit 1]
+  bind $theTree.edit <Escape>   [list destroy $theTree.edit]
+  bind $theTree.edit <FocusOut> [list JsonCommands::commitLeaf $theTree $theItem $theTree.edit 0]
+
+  # handle virtual keys on Windows
+  if {$::tcl_platform(platform) eq "windows"} {
+    bind $theTree.edit <Control-KeyPress> {
+      switch -- %k {
+        67 { event generate %W <<Copy>>  ; break }
+        88 { event generate %W <<Cut>>   ; break }
+        86 { event generate %W <<Paste>> ; break }
+      }
+    }
+  }
+}
+
+# Ordinal of an item among its same-labelled siblings.
+proc JsonCommands::duplicateOrdinal {theTree theItem} {
+  set aLabel [$theTree item $theItem -text]
+  set anOrd 0
+  foreach aSibling [$theTree children [$theTree parent $theItem]] {
+    if {$aSibling eq $theItem} { break }
+    if {[$theTree item $aSibling -text] eq $aLabel} { incr anOrd }
+  }
+  return $anOrd
+}
+
+proc JsonCommands::commitLeaf {theTree theItem theEntry theToRefocus} {
+  variable myItems
+  if {![winfo exists $theEntry]} { return }
+  set aText [$theEntry get]
+  destroy $theEntry
+  if {![dict exists $myItems $theTree $theItem]} {
+    if {$theToRefocus} { focus $theTree }
+    return
+  }
+  set aTagged [JsonCommands::scalarTagged $aText]
+  dict set myItems $theTree $theItem $aTagged
+  $theTree item $theItem -values [list [lindex $aTagged 1]]
+  # container payloads embed their children, so propagate the new value up
+  set aChild $theItem
+  set aParent [$theTree parent $aChild]
+  while {$aParent ne "" && [dict exists $myItems $theTree $aParent]} {
+    set aLabel [$theTree item $aChild -text]
+    lassign [dict get $myItems $theTree $aParent] aType aPayload
+    if {$aType eq "object"} {
+      set aCurVal [dict get $aPayload $aLabel]
+      if {[lindex $aCurVal 0] eq "multi"} {
+        # duplicated key: replace only this occurrence
+        set aReps [lindex $aCurVal 1]
+        set anOrd [JsonCommands::duplicateOrdinal $theTree $aChild]
+        if {$anOrd < [llength $aReps]} {
+          lset aReps $anOrd $aTagged
+          set aCurVal [list multi $aReps]
+        } else {
+          set aCurVal $aTagged
+        }
+      } else {
+        set aCurVal $aTagged
+      }
+      dict set aPayload $aLabel $aCurVal
+    } elseif {$aType eq "array"} {
+      set anIdx [string range $aLabel 1 end-1]
+      if {![string is integer -strict $anIdx] || $anIdx < 0 || $anIdx >= [llength $aPayload]} { break }
+      lset aPayload $anIdx $aTagged
+    } else {
+      break
+    }
+    set aTagged [list $aType $aPayload]
+    dict set myItems $theTree $aParent $aTagged
+    set aChild $aParent
+    set aParent [$theTree parent $aChild]
+  }
+  JsonCommands::refreshDiff $theTree
+  if {$theToRefocus} { focus $theTree }
+}
+
+proc JsonCommands::doToggleItem {theTree theX theY} {
+  set anItem [$theTree identify item $theX $theY]
+  if {$anItem eq ""} { return }
+  if {[llength [$theTree children $anItem]] == 0} {
+    JsonCommands::doEditLeaf $theTree $anItem
+    return
+  }
+  $theTree item $anItem -open [expr {![$theTree item $anItem -open]}]
+}
+
+proc JsonCommands::doRightClick {theTree theX theY theScreenX theScreenY} {
+  set anItem [$theTree identify item $theX $theY]
+  if {$anItem ne ""} {
+    $theTree selection set $anItem
+    $theTree focus $anItem
+  }
+  catch {$theTree.menu tk_popup $theScreenX $theScreenY}
+}
+
+proc JsonCommands::doCleanup {theTree} {
+  variable myItems
+  if {[dict exists $myItems $theTree]} {
+    dict unset myItems $theTree
+  }
+}
+
+# Build the tree widget inside the given frame, insert the root value, and return the tree path.
+proc JsonCommands::paneFrame {theFrame theTagged} {
+  set aTree [ttk::treeview $theFrame.tree -columns value -show {tree headings} -selectmode browse]
+  $aTree heading #0 -text Key
+  $aTree heading value -text Value
+  $aTree column #0 -width 280 -stretch true
+  $aTree column value -width 440 -stretch true
+  ttk::scrollbar $theFrame.ys -command [list $aTree yview]
+  ttk::scrollbar $theFrame.xs -orient horizontal -command [list $aTree xview]
+  $aTree configure -yscrollcommand [list $theFrame.ys set] -xscrollcommand [list $theFrame.xs set]
+  # pack, not grid: DRAWEXE overrides "grid" with its own 2D viewer command,
+  # which fails with an empty error message
+  pack $theFrame.ys -side right -fill y
+  pack $theFrame.xs -side bottom -fill x
+  pack $theFrame.tree -side top -fill both -expand true
+  $aTree tag configure container -foreground #666666
+  # do not highlight duplicated keys, as they are common from dumpjson in OCCT
+  #$aTree tag configure dupe -foreground #B22222
+  # compare-mode diff colors: no counterpart key / different value
+  $aTree tag configure diffonly -foreground #B22222
+  $aTree tag configure diffmod -foreground #B8860B
+
+  JsonCommands::insertItem $aTree "" "root" $theTagged 0
+
+  set aMenu [menu $aTree.menu -tearoff 0]
+  $aMenu add command -label "Edit value"          -command [list JsonCommands::doEditLeaf  $aTree]
+  $aMenu add command -label "Copy value (Ctrl+C)" -command [list JsonCommands::doCopyValue $aTree]
+  $aMenu add command -label "Copy key"            -command [list JsonCommands::doCopyKey   $aTree]
+  $aMenu add command -label "Copy path"           -command [list JsonCommands::doCopyPath  $aTree]
+  $aMenu add command -label "Copy JSON"           -command [list JsonCommands::doCopyJson  $aTree]
+  $aMenu add separator
+  $aMenu add command -label "Expand all"          -command [list JsonCommands::doExpandAll $aTree 1]
+  $aMenu add command -label "Collapse all"        -command [list JsonCommands::doExpandAll $aTree 0]
+
+  bind $aTree <Double-1>  [list JsonCommands::doToggleItem %W %x %y]
+  bind $aTree <Button-3>  [list JsonCommands::doRightClick %W %x %y %X %Y]
+
+  bind $aTree <<Copy>>    [list JsonCommands::doCopyValue %W]
+  if {$::tcl_platform(platform) eq "windows"} {
+    bind $aTree <Control-KeyPress> {
+      switch -- %k {
+        67 { event generate %W <<Copy>> ; break }
+      }
+    }
+  }
+  bind $aTree <F2>        [list JsonCommands::doEditLeaf %W]
+  bind $aTree <Destroy>   [list JsonCommands::doCleanup %W]
+
+  return $aTree
+}
+
+# Create the new viewer window path or returns existing one.
+proc JsonCommands::acquireWindow {theIsNew theGeometry} {
+  variable myWinIds
+  if {$theIsNew} {
+    set aWin .jsonview[incr myWinIds]
+    while {[winfo exists $aWin]} { set aWin .jsonview[incr myWinIds] }
+    toplevel $aWin
+    wm geometry $aWin $theGeometry
+  } else {
+    set aWin .jsonview
+    if {[winfo exists $aWin]} {
+      foreach aChild [winfo children $aWin] { destroy $aChild }
+      wm deiconify $aWin
+      raise $aWin
+    } else {
+      toplevel $aWin
+      wm geometry $aWin $theGeometry
+    }
+  }
+  return $aWin
+}
+
+# Show a viewer window for parsed JSON.
+proc JsonCommands::showData {theTagged {theTitle "JSON viewer"} {theIsNew 0} {theFocus 1}} {
+  set aWin [JsonCommands::acquireWindow $theIsNew 900x620]
+  wm title $aWin $theTitle
+
+  set aFrame [ttk::frame $aWin.f -padding 6]
+  pack $aFrame -fill both -expand true
+
+  # the button row is packed first (bottom) so that it stays below the
+  # horizontal scrollbar and survives window shrinking
+  set aBtnFrame [ttk::frame $aFrame.btn]
+  ttk::button $aBtnFrame.expand   -text "Expand all"      -command [list JsonCommands::doExpandAll $aFrame.tree 1]
+  ttk::button $aBtnFrame.collapse -text "Collapse all"    -command [list JsonCommands::doExpandAll $aFrame.tree 0]
+  ttk::button $aBtnFrame.copy     -text "Copy JSON"       -command [list JsonCommands::doCopyJson  $aFrame.tree]
+  ttk::button $aBtnFrame.paste    -text "Paste JSON"      -command [list JsonCommands::doPasteJson $aFrame.tree]
+  ttk::button $aBtnFrame.close    -text "Close"           -command [list destroy $aWin]
+  pack $aBtnFrame.expand $aBtnFrame.collapse $aBtnFrame.copy $aBtnFrame.paste -side left -padx 3
+  pack $aBtnFrame.close -side right -padx 3
+  pack $aBtnFrame -side bottom -fill x -pady {6 0}
+
+  set aTree [JsonCommands::paneFrame $aFrame $theTagged]
+  if {$theFocus} { focus $aTree }
+
+  return $aWin
+}
+
+# Fill toplevel window with two tree side by side panes.
+proc JsonCommands::fillCompare {theWin theTagged1 theLabel1 theTagged2 theLabel2 {theFocus 1}} {
+  set aWinBtns [ttk::frame $theWin.wbtn]
+  ttk::button $aWinBtns.close -text "Close" -command [list destroy $theWin]
+  pack $aWinBtns.close -side right -padx 6
+  pack $aWinBtns -side bottom -fill x -pady {0 6}
+
+  set aPaned [ttk::panedwindow $theWin.pw -orient horizontal]
+  pack $aPaned -fill both -expand true
+  set aFirst ""
+  set aTrees {}
+  foreach aSpec [list [list pane1 $theTagged1 $theLabel1] [list pane2 $theTagged2 $theLabel2]] {
+    lassign $aSpec aPaneName aTagged aLabel
+    set aPane [ttk::frame $aPaned.$aPaneName -padding 6 -width 600]
+    $aPaned add $aPane -weight 1
+    ttk::label $aPane.title -text $aLabel -anchor w
+    ttk::frame $aPane.body
+    set aTree [JsonCommands::paneFrame $aPane.body $aTagged]
+    lappend aTrees $aTree
+    set aBtnFrame [ttk::frame $aPane.btn]
+    ttk::button $aBtnFrame.expand   -text "Expand all"   -command [list JsonCommands::doExpandAll $aTree 1]
+    ttk::button $aBtnFrame.collapse -text "Collapse all" -command [list JsonCommands::doExpandAll $aTree 0]
+    ttk::button $aBtnFrame.copy     -text "Copy JSON"    -command [list JsonCommands::doCopyJson  $aTree]
+    ttk::button $aBtnFrame.paste    -text "Paste JSON"   -command [list JsonCommands::doPasteJson $aTree]
+    pack $aBtnFrame.expand $aBtnFrame.collapse $aBtnFrame.copy $aBtnFrame.paste -side left -padx 3
+    pack $aPane.btn   -side bottom -fill x -pady {6 0}
+    pack $aPane.title -side top -fill x
+    pack $aPane.body  -side top -fill both -expand true
+    if {$aFirst eq ""} { set aFirst $aTree }
+  }
+  JsonCommands::markCompare [lindex $aTrees 0] [lindex $aTrees 1]
+  if {$theFocus} { focus $aFirst }
+}
+
+# Load Tk on demand.
+proc JsonCommands::loadTk {} {
+  variable myIsTkLoaded
+  if {$myIsTkLoaded} { return }
+  package require Tk
+  set myIsTkLoaded 1
+  # register extra aliases for copy-paste hot-keys
+  if {[llength [info commands event]]} {
+    event add <<Copy>>  <Control-Key-Cyrillic_es>  <Control-Lock-Key-Cyrillic_ES>
+    event add <<Cut>>   <Control-Key-Cyrillic_che> <Control-Lock-Key-Cyrillic_CHE>
+    event add <<Paste>> <Control-Key-Cyrillic_em>  <Control-Lock-Key-Cyrillic_EM>
+  }
+}
+
+# Register DRAW command.
+if {[llength [info commands help]]} {
+  help jsondiff {
+jsondiff jsonText1 [-title Name] [jsonText2 [-title2 Name]] [-validate]
+         [-new|-nonew]=-nonew [-focus|-nofocus]=-focus
+Shows the given pair of JSON strings in GUI widget.
+ -title    the name of the first  JSON;
+ -title2   the name of the second JSON;
+ -new      always create a new JSON viewer;
+ -nonew    reuse an existing JSON viewer, if it exists;
+ -validate validates JSON text without displaying a window;
+ -focus    switch input focus to JSON viewer;
+ -nofocus  do not change input focus.
+  } "DRAW Variables management"
+  help checkjson {
+checkjson jsonText : validates JSON string and raises Tcl exception in case of error.
+  } "DRAW Variables management"
+}
+proc jsondiff {args} {
+  set aJson1 ""
+  set aJson2 ""
+  set aTitle1 ""
+  set aTitle2 ""
+  set aHave1 0
+  set aHave2 0
+  set isNew 0
+  set toFocus 1
+  set toValidate 0
+  while {[llength $args] > 0} {
+    set anArg [lindex $args 0]
+    set args [lrange $args 1 end]
+    switch -exact -- $anArg {
+      -new {
+        set isNew 1
+      }
+      -nonew {
+        set isNew 0
+      }
+      -focus {
+        set toFocus 1
+      }
+      -nofocus {
+        set toFocus 0
+      }
+      -validate {
+        set toValidate 1
+      }
+      -title1 - -title {
+        if {[llength $args] < 1} {
+          return -code error "Syntax error at '-title'"
+        }
+        set aTitle1 [lindex $args 0]
+        set args [lrange $args 1 end]
+      }
+      -title2 {
+        if {[llength $args] < 1} {
+          return -code error "Syntax error at '-title2'"
+        }
+        set aTitle2 [lindex $args 0]
+        set args [lrange $args 1 end]
+      }
+      default {
+        if {!$aHave1 && [string index $anArg 0] != "-"} {
+          set aJson1 $anArg
+          set aHave1 1
+        } elseif {!$aHave2 && [string index $anArg 0] != "-"} {
+          set aJson2 $anArg
+          set aHave2 1
+        } else {
+          return -code error "Syntax error at '$anArg'"
+        }
+      }
+    }
+  }
+  if {!$aHave1}                   { return -code error "Syntax error: wrong number of arguments" }
+  if {$aTitle2 != "" && !$aHave2} { return -code error "Syntax error: wrong number of arguments" }
+
+  set aParsed1 [JsonCommands::parseRoot $aJson1]
+  set aParsed2 {}
+  if {$aHave2} {
+    set aParsed2 [JsonCommands::parseRoot $aJson2]
+  }
+  if {$toValidate} {
+    puts "JSON document is valid"
+    return ""
+  }
+
+  JsonCommands::loadTk
+  if {!$aHave2} {
+    if {$aTitle1 == ""} { set aTitle1 "JSON viewer" }
+    return [JsonCommands::showData $aParsed1 $aTitle1 $isNew $toFocus]
+  }
+  if {$aTitle1 == ""} { set aTitle1 "JSON A" }
+  if {$aTitle2 == ""} { set aTitle2 "JSON B" }
+
+  set aWin [JsonCommands::acquireWindow $isNew 1240x620]
+  wm title $aWin "$aTitle1 | $aTitle2"
+  JsonCommands::fillCompare $aWin $aParsed1 $aTitle1 $aParsed2 $aTitle2 $toFocus
+  return $aWin
+}
+
+interp alias {} showjson {} jsondiff
+proc checkjson {theJson} {
+  set aParsed [JsonCommands::parseRoot $theJson]
+  puts "JSON document is valid"
+  return ""
+}
 # Copyright (c) 1999-2014 OPEN CASCADE SAS
 #
 # This file is part of Open CASCADE Technology software library.
@@ -3288,12 +4519,14 @@ redrawhelp
 #################################################
 
 set Draw_CmdIndex 0
+# Draw_TermPrompt echoes the prompt for the terminal line editor (Draw_LineEditor)
 set tcl_prompt1 {
     incr Draw_CmdIndex
-    puts -nonewline "Draw\[$Draw_CmdIndex\]> "
+    set Draw_TermPrompt "Draw\[$Draw_CmdIndex\]> "
+    puts -nonewline $Draw_TermPrompt
 }
 
-set tcl_prompt2 {puts -nonewline "> "}
+set tcl_prompt2 {set Draw_TermPrompt "> "; puts -nonewline $Draw_TermPrompt}
 
 #################################################
 # the help command in TCL
@@ -3547,30 +4780,6 @@ proc datadir {{dir ""}} {
 	}
     }
     return $Draw_DataDir
-}
-
-help save {save variable [filename]} "DRAW Variables management"
-
-proc save {name {file ""}} {
-    if {$file == ""} {set file $name}
-    upvar $name n
-    if {![isdraw n]} {error "save : $name is not a Draw variable"}
-    global Draw_DataDir
-    bsave n [file join $Draw_DataDir $file]
-    return [file join $Draw_DataDir $file]
-}
-
-help restore {restore filename [variablename]} "DRAW Variables management"
-
-proc restore {file {name ""}} {
-    if {$name == ""} {
-        # if name is not given explicitly, use name of the file w/o extension
-        set name [file rootname [file tail $file]]
-    }
-    global Draw_DataDir
-    upvar $name n
-    brestore [file join $Draw_DataDir $file ] n
-    return $name
 }
 
 #################################################
@@ -4052,16 +5261,14 @@ if {[array names ::env CSF_OCCTResourcePath] != "" && "$::env(CSF_OCCTResourcePa
 # inside the test system.
 ############################################################################
 
-# Default verbose level for command _run_test
-set _tests_verbose 0
-
 # regexp for parsing test case results in summary log
 set _test_case_regexp {^CASE\s+([\w.-]+)\s+([\w.-]+)\s+([\w.-]+)\s*:\s*([\w]+)(.*)}
 
 # Basic command to run indicated test case in DRAW
 help test {
   Run specified test case
-  Use: test group grid casename [options...]
+  Use: test  group grid casename  [options...]
+   or: test 'group/grid/casename' [options...]
   Allowed options are:
   -echo: all commands and results are echoed immediately,
          but log is not saved and summary is not produced
@@ -4077,13 +5284,29 @@ help test {
   -errors: show all lines from the log report that are recognized as errors
          This key will be ignored if the "-echo" key is already set.
 }
-proc test {group grid casename {args {}}} {
+proc test {args} {
     # set default values of arguments
     set echo 0
     set errors 0
     set logfile ""
     set overwrite 0
     set signal 0
+
+    set aNbArgs [llength $args]
+    if { $aNbArgs > 0 && [string first / [lindex $args 0]] >= 0 } {
+        if { ! [regexp {^([^/]+)/([^/]+)/([^/]+)$} [lindex $args 0] res group grid casename] } {
+            error "Syntax error: wrong test name '[lindex $args 0]'; should be 'group/grid/casename'"
+        }
+        set args [lrange $args 1 end]
+    } else {
+        if { $aNbArgs < 3 } {
+            error "Syntax error: wrong number of arguments"
+        }
+        set group    [lindex $args 0]
+        set grid     [lindex $args 1]
+        set casename [lindex $args 2]
+        set args [lrange $args 3 end]
+    }
 
     # get test case paths (will raise error if input is invalid)
     _get_test $group $grid $casename dir gridname casefile
@@ -4134,6 +5357,9 @@ proc test {group grid casename {args {}}} {
 
     # check log
     if { !$echo } {
+        set nbtests_done 0
+        set nbtests_total 1
+        set csvfile ""
         _check_log $dir $group $gridname $casename $errors [dlog get] summary html_log
 
         # create log file
@@ -4145,7 +5371,7 @@ proc test {group grid casename {args {}}} {
                 if {[regexp {vdump ([^\s\n]+)} $html_log dump snapshot]} {
                     catch {file copy -force $snapshot [file rootname $logfile][file extension $snapshot]}
                 }
-                _log_html $logfile $html_log "Test $group $grid $casename"
+                _log_html $logfile $html_log "test $group $grid $casename"
             } else {
                 _log_save $logfile "[dlog get]\n$summary" "Test $group $grid $casename"
             }
@@ -4164,11 +5390,18 @@ help testgrid {
   Run all tests, or specified group, or one grid
   Use: testgrid [groupmask [gridmask [casemask]]] [options...]
   Allowed options are:
+  -verbose [0-2]: verbose level, 1 by default, 2 if option is given without value
   -exclude N: exclude group, subgroup or single test case from executing, where
               N is name of group, subgroup or case. Excluded items should be separated by comma.
-              Option should be used as the first argument after list of executed groups, grids, and test cases.
+              Option should be used as the first argument after list
+              of executed groups, grids, and test cases.
   -parallel N: run N parallel processes (default is number of CPUs, 0 to disable)
+  -sequential N: execute specific group, subgroup or single test cases sequentially,
+                 regardless of -parallel option; syntax example:
+                 > testgrid grp grd1,grd2 -sequential {*}[join {"grp grd1" "grp grd2 A5"} ","]
   -refresh N: save summary logs every N seconds (default 600, minimal 1, 0 to disable)
+  -top N: show in summary N tests with the most execution time
+          and N test using most memory (5 by default)
   -outdir dirname: set log directory (should be empty or non-existing)
   -overwrite: force writing logs in existing non-empty directory
   -xml filename: write XML report for Jenkins (in JUnit-like format)
@@ -4181,7 +5414,7 @@ help testgrid {
   masks, separated by spaces or comma; default is all (*).
 }
 proc testgrid {args} {
-    global env tcl_platform _tests_verbose
+    global env tcl_platform
 
     ######################################################
     # check arguments
@@ -4199,10 +5432,16 @@ proc testgrid {args} {
     set logdir ""
     set overwrite 0
     set xmlfile ""
+    set csvfile "summary.csv"
     set signal 0
+    set verbose 1
+    set nbtop 5
     set exc_group 0
     set exc_grid 0
     set exc_case 0
+    set has_seq_groups 0
+    set has_seq_grids 0
+    set has_seq_cases 0
     set regress 0
     set skipped 0
     set logdir_regr ""
@@ -4210,6 +5449,17 @@ proc testgrid {args} {
     set nbskip 0
     for {set narg 0} {$narg < [llength $args]} {incr narg} {
         set arg [lindex $args $narg]
+
+        # verbose level
+        if { $arg == "-verbose" } {
+            incr narg
+            if { $narg < [llength $args] && ! [regexp {^-} [lindex $args $narg]] } { 
+                set verbose [expr [lindex $args $narg]]
+            } else {
+                set verbose 100
+            }
+            continue
+        }
 
         # parallel execution
         if { $arg == "-parallel" } {
@@ -4258,6 +5508,17 @@ proc testgrid {args} {
             }
             if { $xmlfile == "" } {
                 set xmlfile TESTS-summary.xml
+            }
+            continue
+        }
+
+        # number of top tests
+        if { $arg == "-top" } {
+            incr narg
+            if { $narg < [llength $args] && ! [regexp {^-} [lindex $args $narg]] } {
+                set nbtop [lindex $args $narg]
+            } else {
+                error "Option -top requires argument"
             }
             continue
         }
@@ -4335,6 +5596,45 @@ proc testgrid {args} {
             continue
         }
 
+        #  run group, subgroup or single test case sequentially
+        if { $arg == "-sequential" } {
+            incr narg
+            if { $narg < [llength $args] && ! [regexp {^-} [lindex $args $narg]] } {
+                set argts $args
+                set idx_begin [string first " -se" $argts]
+                if { ${idx_begin} != "-1" } {
+                    set argts [string replace $argts 0 $idx_begin]
+                }
+                set idx_seq [string first "sequential" $argts]
+                if { ${idx_seq} != "-1" } {
+                    set argts [string replace $argts 0 $idx_seq+10]
+                }
+                set idx [string first " -" $argts]
+                if { ${idx} != "-1" } {
+                    set argts [string replace $argts $idx end]
+                }
+                set argts [split $argts ,]
+                foreach argt $argts {
+                    if { [llength $argt] == 1 } {
+                        lappend seq_groups $argt
+                        set has_seq_groups 1
+                    } elseif { [llength $argt] == 2 } {
+                        lappend seq_grids $argt
+                        set has_seq_grids 1
+                        incr narg
+                    } elseif { [llength $argt] == 3 } {
+                        lappend seq_cases $argt
+                        set has_seq_cases 1
+                        incr narg
+                        incr narg
+                    }
+                }
+            } else {
+                error "Option -sequential requires argument"
+            }
+            continue
+        }
+
         # unsupported option
         if { [regexp {^-} $arg] } {
             error "Error: unsupported option \"$arg\""
@@ -4352,18 +5652,15 @@ proc testgrid {args} {
         }
     }
 
+    # whether to list SKIPPED cases at the end of the log
+    set list_skipped [expr $verbose > 0]
+
     # check that target log directory is empty or does not exist
     set logdir [file normalize [string trim $logdir]]
     if { $logdir == "" } {
         # if specified logdir is empty string, generate unique name like 
-        # results/<branch>_<timestamp>
-        set prefix ""
-        if { ! [catch {exec git branch} gitout] &&
-             [regexp {[*] ([\w-]+)} $gitout res branch] } {
-            set prefix "${branch}_"
-        }
-        set logdir "results/${prefix}[clock format [clock seconds] -format {%Y-%m-%dT%H%M}]"
-
+        # results/<branch>_<hash>_<timestamp>
+        set logdir "results/[_get_git_branch_and_hash][clock format [clock seconds] -format {%Y-%m-%dT%H%M}]"
         set logdir [file normalize $logdir]
     }
     if { [file isdirectory $logdir] && ! $overwrite && ! [catch {glob -directory $logdir *}] } {
@@ -4372,6 +5669,7 @@ proc testgrid {args} {
     if { [catch {file mkdir $logdir}] || ! [file writable $logdir] } {
         error "Error: Cannot create directory \"$logdir\", or it is not writable"
     }
+    set csvfile [file normalize $logdir/$csvfile]
 
     # masks for search of test groups, grids, and cases
     if { ! [info exists groupmask] } { set groupmask * }
@@ -4441,7 +5739,7 @@ proc testgrid {args} {
             set dir [string trim $dir]
             if { $dir == "" } { continue }
 
-            if { $_tests_verbose > 0 } { _log_and_puts log "Examining tests directory $dir" }
+            if { $verbose > 1 } { _log_and_puts log "Examining tests directory $dir" }
 
             # check that directory exists
             if { ! [file isdirectory $dir] } {
@@ -4465,9 +5763,9 @@ proc testgrid {args} {
             }
 
             # iterate by groups
-            if { $_tests_verbose > 0 } { _log_and_puts log "Groups to be executed: $groups" }
+            if { $verbose > 1 } { _log_and_puts log "Groups to be executed: $groups" }
             foreach group [lsort -dictionary $groups] {
-                if { $_tests_verbose > 0 } { _log_and_puts log "Examining group directory $group" }
+                if { $verbose > 1 } { _log_and_puts log "Examining group directory $group" }
 
                 # file grids.list must exist: it defines sequence of grids in the group
                 if { ! [file exists $dir/$group/grids.list] } {
@@ -4514,6 +5812,13 @@ proc testgrid {args} {
                     }
                 }
 
+		# handle list of sequential groups
+		set isSeqGroup 0
+		if { $parallel <= 0 } { set isSeqGroup 1 }
+		if { $has_seq_groups && $isSeqGroup == 0 && [lsearch $seq_groups "$group"] != -1 } {
+		    set isSeqGroup 1
+		}
+
                 # iterate by all grids
                 foreach grid $gridlist {
 
@@ -4532,6 +5837,12 @@ proc testgrid {args} {
                         _log_and_puts log "Error: tests directory for grid $grid ($griddir) is missing; skipped"
                         continue
                     }
+
+		    # handle list of sequential grids
+		    set isSeqGrid $isSeqGroup
+		    if { $has_seq_grids && $isSeqGrid == 0 && [lsearch $seq_grids "$group $grid"] != -1 } {
+		        set isSeqGrid 1
+		    }
 
                     # create directory for logging test results
                     if { $logdir != "" } { file mkdir $logdir/$group/$grid }
@@ -4566,9 +5877,31 @@ proc testgrid {args} {
 
                         if { $nbskip > 0 } {
                             incr nbskip -1
-                        } else {
-                            lappend tests_list [list $dir $group $grid $casename $casefile]
+                            continue
                         }
+
+                        set toExcludeCase 0
+                        if { ${exc_case} > 0 } {
+                            foreach exclude_case_element ${exclude_case} {
+                                set exclude_casegroup_elem [lindex $exclude_case_element end-2]
+                                set exclude_casegrid_elem [lindex $exclude_case_element end-1]
+                                set exclude_elem [lindex $exclude_case_element end]
+                                if { ${exclude_casegroup_elem} == "${group}" &&
+                                     ${exclude_casegrid_elem} == "${grid}" &&
+                                     ${exclude_elem} == "${casename}" } {
+                                    set toExcludeCase 1
+                                }
+                            }
+                        }
+                        if { $toExcludeCase } { continue }
+
+                        # handle list of sequential cases
+                        set isSeqCase $isSeqGrid
+                        if { $has_seq_cases && $isSeqCase == 0 && [lsearch $seq_cases "$group $grid $casename"] != -1 } {
+                            set isSeqCase 1
+                        }
+
+                        lappend tests_list [list $dir $group $grid $casename $casefile $isSeqCase]
                     }
                 }
             }
@@ -4588,7 +5921,10 @@ proc testgrid {args} {
     lappend log "Command: testgrid $args"
     lappend log "Host: [info hostname]"
     lappend log "Started on: [clock format [clock seconds] -format {%Y-%m-%d %H:%M:%S}]"
+    if { [info commands ::tcl::build-info] != "" } {lappend log "Tcl build: [::tcl::build-info]" }
     catch {lappend log "DRAW build:\n[dversion]" }
+    catch {lappend log "Multithreading info:\n[dparallel]" }
+    catch {lappend log "Memory info:\n[meminfo]" }
     catch { pload VISUALIZATION; vinit g/v/info -virtual -w 2 -h 2 }
     catch { lappend log "[vglinfo -complete -lineWidth 80]" }
     catch { vclose g/v/info 0 }
@@ -4602,9 +5938,20 @@ proc testgrid {args} {
     uplevel dchrono _timer reset
     uplevel dchrono _timer start
 
+    set nbtests_done 0
+    set nbtests_total [llength $tests_list]
+    set toptime {}
+    set topmem {}
+
     # if parallel execution is requested, allocate thread pool
     if { $parallel > 0 } {
-        if { ! [info exists tcl_platform(threaded)] || [catch {package require Thread}] } {
+        set isThreadedTcl 0
+        if { [expr $::tcl_version >= 9.0] } {
+            set isThreadedTcl 1
+        } elseif { [info exists ::tcl_platform(threaded)] && $::tcl_platform(threaded) } {
+            set isThreadedTcl 1
+        }
+        if { !$isThreadedTcl || [catch {package require Thread}] } {
             _log_and_puts log "Warning: Tcl package Thread is not available, running in sequential mode"
             set parallel 0
         } else {
@@ -4612,7 +5959,7 @@ proc testgrid {args} {
             # suspend the pool until all jobs are posted, to prevent blocking of the process
             # of starting / processing jobs by running threads
             catch {tpool::suspend $worker}
-            if { $_tests_verbose > 0 } { _log_and_puts log "Executing tests in (up to) $parallel threads" }
+            if { $verbose > 1 } { _log_and_puts log "Executing tests in (up to) $parallel threads" }
             # limit number of jobs in the queue by reasonable value
             # to prevent slowdown due to unnecessary queue processing
             set nbpooled 0
@@ -4623,6 +5970,8 @@ proc testgrid {args} {
 
     # start test cases
     set userbreak 0
+    set tests_list_seq {}
+    testprogress -new [llength $tests_list]
     foreach test_def $tests_list {
         # check for user break
         if { $userbreak || "[info commands dbreak]" == "dbreak" && [catch dbreak] } {
@@ -4635,6 +5984,7 @@ proc testgrid {args} {
         set grid      [lindex $test_def 2]
         set casename  [lindex $test_def 3]
         set casefile  [lindex $test_def 4]
+        set caseseq   [lindex $test_def 5]
 
         # command to set tests for generation of image in results directory
         set imgdir_cmd ""
@@ -4663,11 +6013,6 @@ proc testgrid {args} {
         # note: this is not needed if echo is set to 1 in call to _run_test above
         if { ! [catch {dlog get}] } {
             puts $fd_cmd "puts \[dlog get\]"
-        } else {
-            # else try to use old-style QA_ variables to get more output...
-            set env(QA_DUMP) 1
-            set env(QA_DUP) 1
-            set env(QA_print_command) 1
         }
 
         # final 'exit' is needed when running on Linux under VirtualGl
@@ -4688,24 +6033,22 @@ proc testgrid {args} {
 
         # run test case, either in parallel or sequentially
         if { $parallel > 0 } {
+            if { $caseseq } {
+                lappend tests_list_seq [list $dir $group $grid $casename $casefile $command]
+                continue
+            }
+
             # parallel execution
             set job [tpool::post -nowait $worker "catch \"$command\" output; return \$output"]
             set job_def($job) [list $logdir $dir $group $grid $casename]
             incr nbpooled
+            testprogress -open "$group $grid $casename"
             if { $nbpooled > $nbpooled_max } {
+                testprogress -show
                 _testgrid_process_jobs $worker $nbpooled_ok
             }
         } else {
-            # sequential execution
-            catch {eval $command} output
-            _log_test_case $output $logdir $dir $group $grid $casename log
-
-            # update summary log with requested period
-            if { $logdir != "" && $refresh > 0 && [expr [clock seconds] - $refresh_timer > $refresh] } {
-                # update and dump summary
-                _log_summarize $logdir $log
-                set refresh_timer [clock seconds]
-            }
+            lappend tests_list_seq [list $dir $group $grid $casename $casefile $command]
         }
     }
 
@@ -4720,6 +6063,41 @@ proc testgrid {args} {
         tpool::release $worker
     }
 
+    # sequential execution
+    set aNbSeqTests [llength $tests_list_seq]
+    if { $parallel > 0 && $aNbSeqTests > 0 } {
+        set ptime [lindex [split [uplevel dchrono _timer show] "\n"] 0]
+        puts "$ptime"
+        puts "Running $aNbSeqTests tests sequentially"
+    }
+    foreach test_def $tests_list_seq {
+        # check for user break
+        if { $userbreak || "[info commands dbreak]" == "dbreak" && [catch dbreak] } {
+            set userbreak 1
+            break
+        }
+
+        set dir       [lindex $test_def 0]
+        set group     [lindex $test_def 1]
+        set grid      [lindex $test_def 2]
+        set casename  [lindex $test_def 3]
+        set casefile  [lindex $test_def 4]
+        set command   [lindex $test_def 5]
+
+        testprogress -open "$group $grid $casename" -show
+        catch {eval $command} output
+        _log_test_case $output $logdir $dir $group $grid $casename log
+
+        # update summary log with requested period
+        if { $logdir != "" && $refresh > 0 && [expr [clock seconds] - $refresh_timer > $refresh] } {
+            # update and dump summary
+            _log_summarize $logdir $log "" "" $toptime $topmem
+            set refresh_timer [clock seconds]
+        }
+    }
+
+    testprogress -delete
+
     uplevel dchrono _timer stop
     set time [lindex [split [uplevel dchrono _timer show] "\n"] 0]
 
@@ -4732,7 +6110,7 @@ proc testgrid {args} {
     # output summary logs and exit
     ######################################################
 
-    _log_summarize $logdir $log $time
+    _log_summarize $logdir $log $time $list_skipped $toptime $topmem
     if { $logdir != "" } {
         puts "Detailed logs are saved in $logdir"
     }
@@ -4948,8 +6326,24 @@ proc testdiff {dir1 dir2 args} {
         }
     }
 
+    set nbtests_done 0
+    set file_csv ""
+    if { $image == false && $cpu == false && $memory == false } {
+        set csvfile "[file rootname $logfile]diff-[file tail $dir2].csv"
+    } else {
+        set csvfile ""
+    }
+
+    # make sure to load diffimage command (load before recursion)
+    uplevel pload VISUALIZATION
+
     # run diff procedure (recursive)
     _test_diff $dir1 $dir2 $basename $image $cpu $memory $status $verbose log log_image log_cpu log_memory
+
+    # close CSV file shared by all processed cases
+    if { "$file_csv" != "" } {
+        close $file_csv
+    }
     
     # save result to log file
     if {$image == false && $cpu == false && $memory == false} {
@@ -5334,8 +6728,6 @@ proc _run_test {scriptsdir group gridname casefile echo} {
         dlog on
         rename puts puts-saved
         proc puts args { 
-            global _tests_verbose
-
             # log only output to stdout and stderr, not to file!
             if {[llength $args] > 1} {
                 set optarg [lindex $args end-1]
@@ -5431,10 +6823,15 @@ proc _run_test {scriptsdir group gridname casefile echo} {
     if { ! [catch {uplevel meminfo h} memuse] } {
         append stats "MEMORY DELTA: [expr ($memuse - $membase) / 1024] KiB\n"
     }
+    if { ! [catch {uplevel meminfo wsetpeak} mempeak] } {
+        append stats "MEMORY PEAK: [expr ($mempeak) / 1024] KiB\n"
+    }
     uplevel dchrono _timer stop
     set cpu_usr [uplevel dchrono _timer -userCPU]
+    set cpu_sys [uplevel dchrono _timer -sysCPU]
     set elps    [uplevel dchrono _timer -elapsed]
     append stats "TOTAL CPU TIME: $cpu_usr sec\n"
+    append stats "SYSTEM CPU TIME: $cpu_sys sec\n"
     append stats "ELAPSED TIME: $elps sec\n"
     if { $dlog_exists && ! $echo } {
         dlog add $stats
@@ -5450,6 +6847,12 @@ proc _run_test {scriptsdir group gridname casefile echo} {
 # Internal procedure to check log of test execution and decide if it passed or failed
 proc _check_log {dir group gridname casename errors log {_summary {}} {_html_log {}}} {
     global env
+    upvar nbtests_done nbtests_done
+    upvar nbtests_total nbtests_total
+    upvar csvfile csvfile
+    upvar nbtop   nbtop
+    upvar toptime toptime
+    upvar topmem  topmem
     if { $_summary != "" } { upvar $_summary summary }
     if { $_html_log != "" } { upvar $_html_log html_log }
     set summary {}
@@ -5619,14 +7022,68 @@ proc _check_log {dir group gridname casename errors log {_summary {}} {_html_log
         }
 
         # report normal OK
-        if { $status == "" } {set status "OK" }
+        if { $status == "" } { set status "OK" }
 
     } res] {
         set status "FAILED ($res)"
     }
 
+    set elapsed_time "   N/A"
+    set cpu_time     "   N/A"
+    set sys_time     "   N/A"
+    set mem_peak     "   N/A"
+    set mem_delta    "   N/A"
+    if { [regexp {ELAPSED TIME:\s*([\d.]+)} $log tmp elapsed_time] } {
+        set elapsed_time [format "%6.1f" $elapsed_time]
+    }
+    if { [regexp {TOTAL CPU TIME:\s*([\d.]+)} $log tmp cpu_time] } {
+        set cpu_time [format "%6.1f" $cpu_time]
+    }
+    if { [regexp {SYSTEM CPU TIME:\s*([\d.]+)} $log tmp sys_time] } {
+        set sys_time [format "%6.1f" $sys_time]
+    }
+    if { [regexp {MEMORY PEAK:\s*([\d.]+)} $log tmp mem_peak] } {
+        set mem_peak [format "%6.0f" [expr $mem_peak/1024.0]]
+    }
+    if { [regexp {MEMORY DELTA:\s*([\d.]+)} $log tmp mem_delta] } {
+        set mem_delta [format "%6.0f" [expr $mem_delta/1024.0]]
+    }
+
     # put final message
-    _log_and_puts summary "CASE $group $gridname $casename: $status"
+    incr nbtests_done
+    set max_digits [string length "$nbtests_total"]
+    set prog_percents "[format %3d [expr int(100.0 * $nbtests_done / $nbtests_total)]]%"
+    set prog_counter "[format %${max_digits}d $nbtests_done]/${nbtests_total}"
+
+    dputs -nonewline "\[$prog_counter $prog_percents |$elapsed_time sec |$mem_peak MiB\] CASE $group $gridname $casename: "
+    set status_color [_dputs_color $status]
+    if { $status_color != "" } {
+        dputs -intense $status_color $status
+    } else {
+        dputs -intense $status
+    }
+
+    if { "$csvfile" != "" } {
+        if { $nbtests_done == 1 } {
+            set file_csv [open "$csvfile" w]
+            puts $file_csv "Group; Grid; Case; Status; Elapsed, sec; Total CPU Time, sec; System CPU Time, sec; Memory Delta, MiB; Memory Peak, MiB; Group/Grid; Group/Grid/Case; NbCounters"
+        } else {
+            set file_csv [open "$csvfile" a]
+        }
+
+        set nb_counters [regexp -all {COUNTER (.+): ([-0-9.+eE]+)} $log]
+        puts $file_csv "$group; $gridname; $casename; $status; $elapsed_time; $cpu_time; $sys_time; $mem_delta; $mem_peak; $group/$gridname; $group/$gridname/$casename; $nb_counters"
+        close $file_csv
+    }
+
+    # collect top tests
+    if { [info exist nbtop] && $nbtop > 0 } {
+        _top_insert toptime "$group $gridname $casename" $elapsed_time $nbtop
+        _top_insert topmem  "$group $gridname $casename" $mem_peak     $nbtop
+    }
+
+    lappend summary "CASE $group $gridname $casename: $status"
+
     set summary [join $summary "\n"]
     if {$errors} {
         foreach error $errors_log {
@@ -5648,6 +7105,13 @@ proc _log_and_puts {logvar message} {
 # Auxiliary procedure to log result on single test case
 proc _log_test_case {output logdir dir group grid casename logvar} {
     upvar $logvar log
+    upvar nbtests_done nbtests_done
+    upvar nbtests_total nbtests_total
+    upvar csvfile csvfile
+    upvar nbtop   nbtop
+    upvar toptime toptime
+    upvar topmem  topmem
+
     set show_errors 0
 
     # check result and make HTML log
@@ -5656,7 +7120,7 @@ proc _log_test_case {output logdir dir group grid casename logvar} {
 
     # save log to file
     if { $logdir != "" } {
-        _log_html $logdir/$group/$grid/$casename.html $html_log "Test $group $grid $casename"
+        _log_html $logdir/$group/$grid/$casename.html $html_log "test $group $grid $casename"
         _log_save $logdir/$group/$grid/$casename.log "$output\n$summary" "Test $group $grid $casename"
     }
 
@@ -5664,6 +7128,8 @@ proc _log_test_case {output logdir dir group grid casename logvar} {
     if { [file exists $logdir/$group/$grid/${casename}.tcl] } {
         file delete $logdir/$group/$grid/${casename}.tcl
     }
+
+    testprogress -close "$group $grid $casename" -show
 }
 
 # Auxiliary procedure to save log to file
@@ -5740,6 +7206,23 @@ proc _log_html {file log {title {}}} {
     return
 }
 
+# Choose a color for printing status into console using dput
+proc _dputs_color {status} {
+    if { $status == "OK" } {
+        return -green
+    } elseif { [regexp -nocase {^FAIL} $status] } {
+        return -red
+    } elseif { [regexp -nocase {^BAD} $status] } {
+        return -yellow
+    } elseif { [regexp -nocase {^IMP} $status] } {
+        return -magenta
+    } elseif { [regexp -nocase {^SKIP} $status] } {
+        return -cyan
+    } else {
+        return ""
+    }
+}
+
 # Auxiliary method to make text with HTML highlighting according to status
 proc _html_color {status} {
     # choose a color for the cell according to result
@@ -5768,7 +7251,7 @@ proc _html_highlight {status line} {
 
 # Internal procedure to generate HTML page presenting log of the tests
 # execution in tabular form, with links to reports on individual cases
-proc _log_html_summary {logdir log totals regressions improvements skipped total_time} {
+proc _log_html_summary {logdir log totals regressions improvements skipped total_time {toptime {}} {topmem {}}} {
     global _test_case_regexp
 
     # create missing directories as needed
@@ -5834,6 +7317,24 @@ proc _log_html_summary {logdir log totals regressions improvements skipped total
             puts $fd "<td bgcolor=\"[_html_color $status]\"><a href=\"[regsub -all { } $gg /]/${name}.html\">$name</a></td>"
         }
         if { $groupgrid != "" } { puts $fd "</tr>" }
+        puts $fd "</table>"
+    }
+
+    # print top tests
+    foreach featured [list [list "Top tests by execution time" $toptime "sec"] \
+                           [list "Top tests by memory peak"    $topmem  "MiB"]] {
+        set title [lindex $featured 0]
+        set tops  [lindex $featured 1]
+        set units [lindex $featured 2]
+        if { [llength $tops] <= 0 } { continue }
+        puts $fd "<h2>$title</h2>"
+        puts $fd "<table>"
+        set rank 0
+        foreach top $tops {
+            incr rank
+            set caseid [lindex $top 0]
+            puts $fd "<tr><td align=\"right\">$rank.</td><td><a href=\"[regsub -all { } $caseid /].html\">$caseid</a><td align=\"right\">[lindex $top 1] $units</td></tr>"
+        }
         puts $fd "</table>"
     }
 
@@ -5906,8 +7407,19 @@ proc _log_html_summary {logdir log totals regressions improvements skipped total
     return
 }
 
+# Add new counter into top tests list
+proc _top_insert {_toplist caseid value nbtop} {
+    upvar $_toplist toplist
+    set value [string trim $value]
+    if { $caseid == "" || ! [string is double -strict $value] } {
+        return
+    }
+    lappend toplist [list $caseid $value]
+    set toplist [lrange [lsort -real -decreasing -index 1 $toplist] 0 [expr $nbtop - 1]]
+}
+
 # Procedure to dump summary logs of tests
-proc _log_summarize {logdir log {total_time {}}} {
+proc _log_summarize {logdir log {total_time {}} {list_skipped t} {toptime {}} {topmem {}}} {
 
     # sort log records alphabetically to have the same behavior on Linux and Windows 
     # (also needed if tests are run in parallel)
@@ -5940,13 +7452,38 @@ proc _log_summarize {logdir log {total_time {}}} {
 
     # if time is specified, add totals
     if { $total_time != "" } {
+        # print top tests side-by-side (execution time and memory peak)
+        set nbtops [expr { [llength $toptime] > [llength $topmem] ? [llength $toptime] : [llength $topmem] }]
+        if { $nbtops > 0 } {
+            _log_and_puts log "Top $nbtops tests by execution time and memory peak:"
+            set lentime 0
+            foreach top $toptime {
+                set astr "\[[format "%6.1f" [lindex $top 1]] sec\] [lindex $top 0]"
+                set alen [string length $astr]
+                if { $alen > $lentime } { set lentime $alen }
+            }
+            for { set aRow 0 } { $aRow < $nbtops } { incr aRow } {
+                set aTimeStr ""
+                set aTop [lindex $toptime $aRow]
+                if { [llength $aTop] > 1 } {
+                    set aTimeStr "\[[format "%6.1f" [lindex $aTop 1]] sec\] [lindex $aTop 0]"
+                }
+                set aMemStr ""
+                set aTop [lindex $topmem $aRow]
+                if { [llength $aTop] > 1 } {
+                    set aMemStr "\[[format "%6.0f" [lindex $aTop 1]] MiB\] [lindex $aTop 0]"
+                }
+                _log_and_puts log "  [format "%-${lentime}s" $aTimeStr] | $aMemStr"
+            }
+        }
+
         if { [llength $improvements] > 1 } {
             _log_and_puts log [join $improvements "\n  "]
         }
         if { [llength $regressions] > 1 } {
             _log_and_puts log [join $regressions "\n  "]
         }
-        if { [llength $skipped] > 1 } {
+        if { [llength $skipped] > 1 && $list_skipped } {
             _log_and_puts log [join $skipped "\n  "]
         }
         if { [llength $improvements] == 1 && [llength $regressions] == 1 } {
@@ -5958,7 +7495,7 @@ proc _log_summarize {logdir log {total_time {}}} {
 
     # save log to files
     if { $logdir != "" } {
-        _log_html_summary $logdir $log $totals $regressions $improvements $skipped $total_time
+        _log_html_summary $logdir $log $totals $regressions $improvements $skipped $total_time $toptime $topmem
         _log_save $logdir/tests.log [join $log "\n"] "Tests summary"
     }
 
@@ -6100,19 +7637,69 @@ proc _list_diff {list1 list2 _in1 _in2 _common} {
     set in1 {}
     set in2 {}
     set common {}
+    # use dictionary for faster lookups
+    set dict1 {}
+    set dict2 {}
     foreach item $list1 {
-        if { [lsearch -exact $list2 $item] >= 0 } {
+      dict set dict1 $item {}
+    }
+    foreach item $list2 {
+      dict set dict2 $item {}
+    }
+    foreach item $list1 {
+        if { [dict exists $dict2 $item] } {
             lappend common $item
         } else {
             lappend in1 $item
         }
     }
     foreach item $list2 {
-        if { [lsearch -exact $common $item] < 0 } {
+        if { ! [dict exists $dict1 $item] } {
             lappend in2 $item
         }
     }
     return
+}
+
+# Group image files of one directory by the name of the test case they belong to,
+# so that image lists of all cases are collected by dictionary lookups instead of directory scans for every case.
+# Returns a dictionary with keys "${case} kind", where kind encodes the matched pattern:
+#  0=case.png | 1=case.gif | 2=case-*.png | 3=case-*.gif | 4=case_*.png | 5=case_*.gif
+# One file can be added under several keys, as it can match patterns of several cases
+# (e.g. "case-sub.png" matches both "case-sub.png" for case "case-sub" and "case-*.png" for case "case").
+proc _map_case_images {files} {
+    set imgmap {}
+    foreach imgfile $files {
+        set ext [file extension $imgfile]
+        if { "$ext" != ".png" && "$ext" != ".gif" } { continue }
+        set base [file rootname $imgfile]
+        set kind [expr { "$ext" == ".png" ? 0 : 1 }]
+        dict lappend imgmap [list $base $kind] $imgfile
+        # the file also matches patterns "prefix-*" / "prefix_*" of the case "prefix",
+        # for each position of serparator "-" or "_" in the base name
+        set length [string length $base]
+        for { set i 0 } { $i < $length } { incr i } {
+            set char [string index $base $i]
+            if { "$char" != "-" && "$char" != "_" } { continue }
+            set prefix [string range $base 0 [expr {$i - 1}]]
+            dict lappend imgmap [list $prefix [expr {$kind + ($char == "-" ? 2 : 4)}]] $imgfile
+        }
+    }
+    return $imgmap
+}
+
+# Collect test case image files from the map created by _map_case_images.
+# The result matches the glob patterns
+# "${casename}.{png,gif} ${casename}-*.{png,gif} ${casename}_*.{png,gif}".
+proc _case_images {imgmap casename} {
+    set imglist {}
+    foreach kind {0 1 2 3 4 5} {
+        set key [list $casename $kind]
+        if { [dict exists $imgmap $key] } {
+            set imglist [concat $imglist [dict get $imgmap $key]]
+        }
+    }
+    return $imglist
 }
 
 # procedure to load a file to Tcl string
@@ -6128,12 +7715,30 @@ proc _diff_img_name {dir1 dir2 casepath imgfile} {
     return [file join $dir1 $casepath "diff-[file tail $dir2]-$imgfile"]
 }
 
+# auxiliary procedure to format values for CSV export
+proc _diff_csv_float {value} {
+    if { "$value" != "N/A" } {
+        return [format "%5.2f" $value]
+    }
+    return $value
+}
+
+# auxiliary procedure to produce string comparing two values
+proc _diff_compute_ratio {value1 value2} {
+    if { "$value2" == "N/A" || [expr double ($value2)] == 0. } {
+        return "N/A"
+    } else {
+        return [format "%+5.2f" [expr 100 * ($value1 - $value2) / double($value2)]]
+    }
+}
+
 # auxiliary procedure to produce string comparing two values
 proc _diff_show_ratio {value1 value2} {
-    if {[expr double ($value2)] == 0.} {
-        return "$value1 / $value2"
+    set ratio_val [_diff_compute_ratio $value1 $value2]
+    if { "$ratio_val" != "N/A" } {
+        return "$value1 / $value2 \[$ratio_val\%]"
     } else {
-        return "$value1 / $value2 \[[format "%+5.2f%%" [expr 100 * ($value1 - $value2) / double($value2)]]\]"
+        return "$value1 / $value2"
     }
 }
 
@@ -6196,9 +7801,9 @@ proc _test_diff {dir1 dir2 basename image cpu memory status verbose _logvar _log
     upvar $_logimage log_image
     upvar $_logcpu log_cpu
     upvar $_logmemory log_memory
-
-    # make sure to load diffimage command
-    uplevel pload VISUALIZATION
+    upvar nbtests_done nbtests_done
+    upvar csvfile csvfile
+    upvar file_csv file_csv
 
     # prepare variable (array) for collecting statistics
     if { "$_statvar" != "" } {
@@ -6234,13 +7839,21 @@ proc _test_diff {dir1 dir2 basename image cpu memory status verbose _logvar _log
             _test_diff $dir1 $dir2 [file join $basename $subdir] $image $cpu $memory $status $verbose log log_image log_cpu log_memory stat
         }
     } else {
+        # reuse one glob for multiple queries to reduce amount of file operations
+        set files1 [glob -directory $path1 -types f -tails -nocomplain *]
+        set files2 [glob -directory $path2 -types f -tails -nocomplain *]
         # check log files (only if directory has no subdirs)
-        set list1 [glob -directory $path1 -types f -tails -nocomplain *.log]
-        set list2 [glob -directory $path2 -types f -tails -nocomplain *.log]
+        set list1 [lsearch -all -glob -inline $files1 "*.log"]
+        set list2 [lsearch -all -glob -inline $files2 "*.log"]
         _list_diff $list1 $list2 in1 in2 common
         if { "$verbose" > 1 } {
             if { [llength $in1] > 0 } { _log_and_puts log "Only in $path1: $in1" }
             if { [llength $in2] > 0 } { _log_and_puts log "Only in $path2: $in2" }
+        }
+
+        if { $image != false || ($image == false && $cpu == false && $memory == false) } {
+            set imgMap1 [_map_case_images $files1]
+            set imgMap2 [_map_case_images $files2]
         }
         set gcpu1 0
         set gcpu2 0
@@ -6251,14 +7864,84 @@ proc _test_diff {dir1 dir2 basename image cpu memory status verbose _logvar _log
             set log1 [_read_file [file join $dir1 $basename $logfile]]
             set log2 [_read_file [file join $dir2 $basename $logfile]]
             set casename [file rootname $logfile]
-            
+
+            set status1        "N/A"
+            set status2        "N/A"
+            set elapsed_time1  "N/A"
+            set elapsed_time2  "N/A"
+            set elapsed_diff   "N/A"
+            set cpu_time1      "N/A"
+            set cpu_time2      "N/A"
+            set cpu_time_diff  "N/A"
+            set sys_time1      "N/A"
+            set sys_time2      "N/A"
+            set sys_time_diff  "N/A"
+            set mem_peak1      "N/A"
+            set mem_peak2      "N/A"
+            set mem_peak_diff  "N/A"
+            set mem_delta1     "N/A"
+            set mem_delta2     "N/A"
+            set mem_delta_diff "N/A"
+
+            if { "$csvfile" != "" || ($image == false && $cpu == false && $memory == false) } {
+                regexp {CASE [^:]*:\s*([\w]+)} $log1 tmp status1
+                regexp {CASE [^:]*:\s*([\w]+)} $log2 tmp status2
+            }
+            if { "$csvfile" != "" || $cpu != false || ($image == false && $cpu == false && $memory == false) } {
+                regexp {TOTAL CPU TIME:\s*([\d.]+)} $log1 tmp cpu_time1
+                regexp {TOTAL CPU TIME:\s*([\d.]+)} $log2 tmp cpu_time2
+            }
+            if { "$csvfile" != "" || $memory != false || ($image == false && $cpu == false && $memory == false) } {
+                regexp {MEMORY DELTA:\s*([\d.]+)} $log1 tmp mem_delta1
+                regexp {MEMORY DELTA:\s*([\d.]+)} $log2 tmp mem_delta2
+            }
+
+            if { "$csvfile" != "" } {
+                set tail1 [file tail $dir1]
+                set tail2 [file tail $dir2]
+                set group    [lindex [split $basename /] 0]
+                set gridname [lindex [split $basename /] 1]
+
+                regexp {ELAPSED TIME:\s*([\d.]+)} $log1 tmp elapsed_time1
+                regexp {ELAPSED TIME:\s*([\d.]+)} $log2 tmp elapsed_time2
+                regexp {SYSTEM CPU TIME:\s*([\d.]+)} $log1 tmp sys_time1
+                regexp {SYSTEM CPU TIME:\s*([\d.]+)} $log2 tmp sys_time2
+                regexp {MEMORY PEAK:\s*([\d.]+)} $log1 tmp mem_peak1
+                regexp {MEMORY PEAK:\s*([\d.]+)} $log2 tmp mem_peak2
+
+                incr nbtests_done
+                if { $nbtests_done == 1 } {
+                    set file_csv [open "$csvfile" w]
+                    puts $file_csv "Group; Grid; Case; \
+                                    REF (B); NEW (A); \
+                                    Status (B); Status (A); \
+                                    Elapsed, sec (B); Elapsed, sec (A); Elapsed, diff%; \
+                                    Total CPU Time, sec (B); Total CPU Time, sec (A); Total CPU Time, diff%; \
+                                    System CPU Time, sec (B); System CPU Time, sec (A); System CPU Time, diff%; \
+                                    Memory Delta, MiB (B); Memory Delta, MiB (A); Memory Delta, diff%; \
+                                    Memory Peak, MiB (B); Memory Peak, MiB (A); Memory Peak, diff%; \
+                                    Group/Grid; Group/Grid/Case"
+                } else {
+                    # keep CSV file open for all cases instead of incremental open+amend+close
+                    #set file_csv [open "$csvfile" a]
+                }
+
+                puts $file_csv "$group; $gridname; $casename; \
+                                $tail2; $tail1; \
+                                $status2; $status1; \
+                                [_diff_csv_float $elapsed_time2]; [_diff_csv_float $elapsed_time1]; [_diff_compute_ratio $elapsed_time1 $elapsed_time2]; \
+                                [_diff_csv_float $cpu_time2]; [_diff_csv_float $cpu_time1]; [_diff_compute_ratio $cpu_time1 $cpu_time2]; \
+                                [_diff_csv_float $sys_time2]; [_diff_csv_float $sys_time1]; [_diff_compute_ratio $sys_time1 $sys_time2]; \
+                                [_diff_csv_float $mem_delta2]; [_diff_csv_float $mem_delta1]; [_diff_compute_ratio $mem_delta1 $mem_delta2]; \
+                                [_diff_csv_float $mem_peak2]; [_diff_csv_float $mem_peak1]; [_diff_compute_ratio $mem_peak1 $mem_peak2]; \
+                                $group/$gridname; $group/$gridname/$casename"
+                # keep CSV file open for all cases instead of incremental open+amend+close
+                #close $file_csv
+            }
+
             # check execution statuses
             if {$image == false && $cpu == false && $memory == false} {
-                set status1 UNDEFINED
-                set status2 UNDEFINED
-                if { ! [regexp {CASE [^:]*:\s*([\w]+)} $log1 res1 status1] ||
-                    ! [regexp {CASE [^:]*:\s*([\w]+)} $log2 res2 status2] ||
-                    "$status1" != "$status2" } {
+                if { "$status1" == "N/A" || "$status2" == "N/A" || "$status1" != "$status2" } {
                     _log_and_puts log "STATUS [split $basename /] $casename: $status1 / $status2"
                     # if test statuses are different, further comparison makes 
                     # no sense unless explicitly requested
@@ -6279,13 +7962,12 @@ proc _test_diff {dir1 dir2 basename image cpu memory status verbose _logvar _log
                   _check_time "${checkCPURegexp}"
                 }
             }
-            
+
             # check CPU times
             if {$cpu != false || ($image == false && $cpu == false && $memory == false)} {
-                set cpu1 UNDEFINED
-                set cpu2 UNDEFINED
-                if { [regexp {TOTAL CPU TIME:\s*([\d.]+)} $log1 res1 cpu1] &&
-                     [regexp {TOTAL CPU TIME:\s*([\d.]+)} $log2 res1 cpu2] } {
+                if { "$cpu_time1" != "N/A" && "$cpu_time2" != "N/A" } {
+                    set cpu1 $cpu_time1
+                    set cpu2 $cpu_time2
                     set stat(cpu1) [expr $stat(cpu1) + $cpu1]
                     set stat(cpu2) [expr $stat(cpu2) + $cpu2]
                     set gcpu1 [expr $gcpu1 + $cpu1]
@@ -6304,10 +7986,9 @@ proc _test_diff {dir1 dir2 basename image cpu memory status verbose _logvar _log
 
             # check memory delta
             if {$memory != false || ($image == false && $cpu == false && $memory == false)} {
-                set mem1 UNDEFINED
-                set mem2 UNDEFINED
-                if { [regexp {MEMORY DELTA:\s*([\d.]+)} $log1 res1 mem1] &&
-                     [regexp {MEMORY DELTA:\s*([\d.]+)} $log2 res1 mem2] } {
+                if { "$mem_delta1" != "N/A" && "$mem_delta2" != "N/A" } {
+                    set mem1 $mem_delta1
+                    set mem2 $mem_delta2
                     set stat(mem1) [expr $stat(mem1) + $mem1]
                     set stat(mem2) [expr $stat(mem2) + $mem2]
                     set gmem1 [expr $gmem1 + $mem1]
@@ -6328,8 +8009,8 @@ proc _test_diff {dir1 dir2 basename image cpu memory status verbose _logvar _log
             if {$image != false || ($image == false && $cpu == false && $memory == false)} {
                 set aCaseDiffColorTol 0
                 if { [regexp {IMAGE_COLOR_TOLERANCE:\s*([\d.]+)} $log1 res1 imgtol1] } { set aCaseDiffColorTol $imgtol1 }
-                set imglist1 [glob -directory $path1 -types f -tails -nocomplain ${casename}.{png,gif} ${casename}-*.{png,gif} ${casename}_*.{png,gif}]
-                set imglist2 [glob -directory $path2 -types f -tails -nocomplain ${casename}.{png,gif} ${casename}-*.{png,gif} ${casename}_*.{png,gif}]
+                set imglist1 [_case_images $imgMap1 $casename]
+                set imglist2 [_case_images $imgMap2 $casename]
                 _list_diff $imglist1 $imglist2 imgin1 imgin2 imgcommon
                 if { "$verbose" > 1 } {
                     # Differences in image lists might reflect changes in test case or in list of tests (new/removed test cases),
@@ -6535,6 +8216,11 @@ proc _log_html_diff {file log dir1 dir2 highlight_percent} {
 proc _get_nb_cpus {} {
     global tcl_platform env
 
+    set nbAff [dparallel -nbPinned]
+    if { $nbAff > 0 } {
+        return $nbAff
+    }
+
     if { "$tcl_platform(platform)" == "windows" } {
         # on Windows, take the value of the environment variable 
         if { [info exists env(NUMBER_OF_PROCESSORS)] &&
@@ -6713,6 +8399,12 @@ proc _testgrid_process_jobs {worker {nb_ok 0}} {
     upvar log log
     upvar logdir logdir
     upvar job_def job_def
+    upvar nbtests_done nbtests_done
+    upvar nbtests_total nbtests_total
+    upvar csvfile csvfile
+    upvar nbtop nbtop
+    upvar toptime toptime
+    upvar topmem topmem
     upvar nbpooled nbpooled
     upvar userbreak userbreak
     upvar refresh refresh
@@ -6733,11 +8425,44 @@ proc _testgrid_process_jobs {worker {nb_ok 0}} {
 
         # update summary log with requested period
         if { $logdir != "" && $refresh > 0 && [clock seconds] > $refresh_timer + $refresh } {
-            _log_summarize $logdir $log
+            _log_summarize $logdir $log "" "" $toptime $topmem
             set refresh_timer [clock seconds]
         }
     }
     catch {tpool::suspend $worker}
+}
+
+# If Git is accessible and current folder is either a Git working directory,
+# of CMake build directory with reference to Git source directory, 
+# generate  string consisting of name of current Git branch and commit hash,
+# for use as part of the default name of the results directory
+proc _get_git_branch_and_hash {} {
+    # if current directory is CMake build directory, parse CMake cache file
+    # to find path to source
+    if { ! [catch {set fd [open "./CMakeCache.txt" r]}] } {
+        set cachetext [read $fd]
+        close $fd
+        if { [regexp {OCCT_SOURCE_DIR\:STATIC=([^\n]*)} $cachetext res src_dir] } {
+            set cur_dir [pwd]
+            catch {cd $src_dir}
+        }
+    }
+
+    set prefix ""
+    if { ! [catch {exec git rev-parse --abbrev-ref HEAD} branch] } {
+        set prefix "${branch}_"
+    }
+    if { ! [catch {exec git rev-parse --short HEAD} hash] } {
+        set prefix "${prefix}${hash}_"
+    }
+    if { ! [catch {exec git status -s} modifs] && $modifs != "" } {
+        set prefix "${prefix}dirty_"
+    }
+
+    # restore current path
+    if { [info exists cur_dir] } { catch {cd $cur_dir} }
+
+    return $prefix
 }
 
 help checkcolor {
@@ -7210,7 +8935,7 @@ help scale {scale x y z factor
 } {Vector and measurement Commands}
 
 proc scale {x y z factor} {
-    list [dval $x*$factor] [dval $y^$factor] [dval $z*$factor]
+    list [dval $x*$factor] [dval $y*$factor] [dval $z*$factor]
 }
 
 help 2dscale {2dscale x y factor
@@ -7218,7 +8943,7 @@ help 2dscale {2dscale x y factor
 } {Vector and measurement Commands}
 
 proc 2dscale {x y factor} {
-    list [dval $x*$factor] [dval $y^$factor]
+    list [dval $x*$factor] [dval $y*$factor]
 }
 
 help pntc {pntc curve u
@@ -7422,8 +9147,8 @@ proc dftree { DDF_Browser } {
 ##	    ]
 
   set w .$DDF_Browser
-  toplevel $w -width 700 -height 400 -background bisque3
-  wm minsize $w 700 400
+  toplevel $w -width [uiScale 700] -height [uiScale 400] -background bisque3
+  wm minsize $w      [uiScale 700]         [uiScale 400]
 
   ########
   # Tree #
